@@ -1,0 +1,85 @@
+{
+  "schema_version": 1,
+  "id": "task-8",
+  "kind": "task",
+  "number": 8,
+  "title": "Add horizon, blocked, upper date bounds, and multi-value filters to list_tasks and tag normalization to next_tasks",
+  "status": "done",
+  "priority": "medium",
+  "area": "query",
+  "tags": [
+    "filtering",
+    "dates",
+    "cli",
+    "mcp"
+  ],
+  "created": "2026-11-24",
+  "updated": "2026-11-25",
+  "horizon": "now",
+  "effort": "",
+  "goal": "",
+  "relations": {
+    "blocks": [],
+    "blocked_by": [],
+    "depends_on": [],
+    "related": [],
+    "parent": null,
+    "children": [],
+    "supersedes": [],
+    "superseded_by": [],
+    "invalidates": [],
+    "invalidated_by": []
+  },
+  "sections": {
+    "what": "Add created_before, updated_before, horizon, blocked/unblocked, and comma-separated status/priority/area/kind filtering to list_tasks, and normalize tag + add horizon/kind filters in next_tasks.",
+    "why": "Callers can filter lower date bounds but not stale upper date bounds, cannot query blocked vs actionable tasks or planning horizons in list_tasks, and comma-separated statuses return 0 results.",
+    "how": "Extend list_tasks in service.py, cli.py, and mcp_server.py with upper date bounds, horizon, blocked flag, and comma-split status/priority/kind/area sets; normalize tag in recommend_next/next_tasks.",
+    "verify": "C:\\ProgramData\\miniconda3\\python.exe -m pytest F:\\AI\\taskweave\\tests -q",
+    "acceptance": [
+      {
+        "text": "service.list_tasks supports horizon, blocked (bool), created_before, updated_before, and comma-separated multi-value status, priority, kind, and area filters",
+        "done": true
+      },
+      {
+        "text": "CLI list and MCP list_tasks expose --horizon, --blocked/--unblocked, --created-before, and --updated-before",
+        "done": true
+      },
+      {
+        "text": "next_tasks / recommend_next normalizes tag filters using project tag mode and aliases, and supports optional horizon and kind filters",
+        "done": true
+      },
+      {
+        "text": "Unit tests cover multi-status, blocked/unblocked, horizon, upper date bounds, and aliased tag next_tasks filtering",
+        "done": true
+      }
+    ],
+    "files": [
+      "src/taskweave/service.py",
+      "src/taskweave/graph.py",
+      "src/taskweave/cli.py",
+      "src/taskweave/mcp_server.py",
+      "tests/test_store_and_json.py",
+      "tests/test_graph_invalidation.py"
+    ],
+    "custom": {}
+  },
+  "links": {
+    "wiki": [],
+    "docs": [],
+    "commits": [],
+    "urls": []
+  },
+  "evidence": [
+    "pytest F:\\AI\\taskweave\\tests: 26 passed"
+  ],
+  "invalidation": null,
+  "extra": {},
+  "history": [
+    {
+      "from": "todo",
+      "to": "done",
+      "at": "2026-11-25T10:26:16Z",
+      "reason": "Implemented and verified"
+    }
+  ]
+}

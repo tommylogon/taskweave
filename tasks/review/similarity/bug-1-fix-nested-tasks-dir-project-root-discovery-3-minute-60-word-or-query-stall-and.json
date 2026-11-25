@@ -1,0 +1,80 @@
+{
+  "schema_version": 1,
+  "id": "bug-1",
+  "kind": "bug",
+  "number": 1,
+  "title": "Fix nested tasks_dir project_root discovery, 3-minute 60-word OR query stall, and empty code_hits in similarity._query_codesearch",
+  "status": "review",
+  "priority": "high",
+  "area": "similarity",
+  "tags": [
+    "codesearch",
+    "similarity",
+    "performance",
+    "project-root",
+    "bugs"
+  ],
+  "created": "2026-11-19",
+  "updated": "2026-11-19",
+  "horizon": "now",
+  "effort": "s",
+  "goal": "",
+  "relations": {
+    "blocks": [],
+    "blocked_by": [],
+    "depends_on": [],
+    "related": [],
+    "parent": null,
+    "children": [],
+    "supersedes": [],
+    "superseded_by": [],
+    "invalidates": [],
+    "invalidated_by": []
+  },
+  "sections": {
+    "what": "Fix three bugs in taskweave's codesearch integration: (1) walk up parents to find .git/.codesearch when tasks_dir is nested (e.g. docs/virtualWorld/dev_tasks), (2) cache VectorIndex memory across calls and pass top-IDF terms instead of a 60-word match_all=False OR query, and (3) pass not_paths=[tasks_rel] and code kinds when querying code_hits.",
+    "why": "(1) config.py set project_root = resolved.parent (docs/virtualWorld instead of repo root), causing 'no .codesearch index in project'. (2) similarity.py passed full_query[:400] (~60 words) with match_all=False (a 60-term FTS5 OR query across 558k nodes) and cold-loaded 283k vectors on every call, stalling MCP for 3+ minutes. (3) code_hits queried limit=8 without not_paths=[tasks_rel], fetching 8 task JSONs and then discarding all 8 in Python.",
+    "how": "",
+    "verify": "1. Run pytest in F:\\\\AI\\\\taskweave.\\n2. Run find_similar_tasks on VirtualWorld tasks (with and without explicit project='viwo') and verify <2s response time and populated code_hits.",
+    "acceptance": [
+      {
+        "text": "resolve_project() in src/taskweave/config.py walks up parent directories to locate the enclosing repo root (.git, .codesearch, pyproject.toml, package.json) when initialized from a nested tasks_dir such as docs/virtualWorld/dev_tasks",
+        "done": true
+      },
+      {
+        "text": "_query_codesearch() in src/taskweave/similarity.py reuses a module-level cached (vector_cache, vector_lock) per db_path and builds a focused top-IDF keyword query instead of sending a 60-word match_all=False OR query across 558k FTS rows",
+        "done": true
+      },
+      {
+        "text": "_query_codesearch() passes not_paths=[tasks_rel] and code kinds/languages when querying code_hits so task JSON files do not crowd out real source-code hits",
+        "done": true
+      },
+      {
+        "text": "find_similar_tasks on VirtualWorld completes in <2s and returns non-empty source code_hits for existing mechanics (e.g. area_turn_events / scene_snapshot / _capture_recent)",
+        "done": true
+      }
+    ],
+    "files": [
+      "src/taskweave/config.py",
+      "src/taskweave/similarity.py",
+      "tests/test_taskweave.py"
+    ],
+    "custom": {}
+  },
+  "links": {
+    "wiki": [],
+    "docs": [],
+    "commits": [],
+    "urls": []
+  },
+  "evidence": [],
+  "invalidation": null,
+  "extra": {},
+  "history": [
+    {
+      "from": "todo",
+      "to": "review",
+      "at": "2026-11-19T20:05:34Z"
+    }
+  ]
+}

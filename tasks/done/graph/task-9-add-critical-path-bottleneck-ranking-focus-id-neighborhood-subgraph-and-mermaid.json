@@ -1,0 +1,84 @@
+{
+  "schema_version": 1,
+  "id": "task-9",
+  "kind": "task",
+  "number": 9,
+  "title": "Add critical path, bottleneck ranking, focus_id neighborhood subgraph, and Mermaid export to task_graph",
+  "status": "done",
+  "priority": "medium",
+  "area": "graph",
+  "tags": [
+    "graph",
+    "critical-path",
+    "mermaid",
+    "mcp"
+  ],
+  "created": "2026-11-24",
+  "updated": "2026-11-25",
+  "horizon": "now",
+  "effort": "",
+  "goal": "",
+  "relations": {
+    "blocks": [],
+    "blocked_by": [],
+    "depends_on": [],
+    "related": [],
+    "parent": null,
+    "children": [],
+    "supersedes": [],
+    "superseded_by": [],
+    "invalidates": [],
+    "invalidated_by": []
+  },
+  "sections": {
+    "what": "Extend task_graph / get_graph with active critical-path & bottleneck calculation, optional focus_id transitive blocker/dependent/hierarchy subgraph inspection, and optional Mermaid flowchart rendering.",
+    "why": "task_graph currently returns only error/cycle counts and omits actual dependency chains, task neighborhoods, critical path bottlenecks, and visualizable graph exports.",
+    "how": "Add critical_path_and_bottlenecks, task_subgraph, and render_graph_mermaid in graph.py; expose focus_id and include_mermaid on service.get_graph, CLI graph, and MCP task_graph.",
+    "verify": "C:\\ProgramData\\miniconda3\\python.exe -m pytest F:\\AI\\taskweave\\tests\\test_graph_invalidation.py -q",
+    "acceptance": [
+      {
+        "text": "graph.py computes critical_path (longest active dependency chain) and top_bottlenecks ranked by transitive active dependents",
+        "done": true
+      },
+      {
+        "text": "task_graph / get_graph supports focus_id returning transitive upstream_blockers, downstream_dependents, hierarchy, and lineage subgraph",
+        "done": true
+      },
+      {
+        "text": "task_graph / CLI graph supports include_mermaid / --mermaid outputting valid flowchart LR Mermaid syntax",
+        "done": true
+      },
+      {
+        "text": "Unit tests verify critical_path, top_bottlenecks, focus_id neighborhood, and Mermaid graph output",
+        "done": true
+      }
+    ],
+    "files": [
+      "src/taskweave/graph.py",
+      "src/taskweave/service.py",
+      "src/taskweave/cli.py",
+      "src/taskweave/mcp_server.py",
+      "tests/test_graph_invalidation.py"
+    ],
+    "custom": {}
+  },
+  "links": {
+    "wiki": [],
+    "docs": [],
+    "commits": [],
+    "urls": []
+  },
+  "evidence": [
+    "pytest F:\\AI\\taskweave\\tests: 26 passed"
+  ],
+  "invalidation": null,
+  "extra": {},
+  "history": [
+    {
+      "from": "todo",
+      "to": "done",
+      "at": "2026-11-25T10:26:16Z",
+      "reason": "Implemented and verified"
+    }
+  ]
+}

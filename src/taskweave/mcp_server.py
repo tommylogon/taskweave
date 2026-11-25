@@ -16,15 +16,22 @@ from . import registry, service  # noqa: E402
 from .config import resolve_project  # noqa: E402
 
 MCP_INSTRUCTIONS = """\
-Multi-project JSON-first task graph, schema, invalidation, and similarity MCP server.
+Multi-project JSON-first task graph, schema validation, invalidation, and similarity MCP server.
 
-Best practices:
-1. Pass `project` as either a repo/tasks folder path or a registered project alias from `list_projects()`.
-   When omitted, `TASKWEAVE_ROOT`, the registered default project, or the current working directory is used.
-2. Call `get_project_schema(project=...)` before creating tasks in an unfamiliar repo so you match its areas, tags, required fields, and required sections.
-3. Prefer `create_task(..., check_duplicates=True)` so existing tasks or related code hits (via codesearch when indexed) are flagged before creating duplicates.
-4. Use `invalidate_task(...)` when newer tasks supersede older work rather than leaving conflicting todo items open.
-5. Use `preview_task_markdown(..., write_temp=True)` only when a temporary readable .md view is helpful, and `clean_task_previews()` afterward.
+CRITICAL WORKFLOW RULES (READ BEFORE CALLING TOOLS):
+1. ALWAYS pass `project` explicitly (alias from `list_projects()` like `'viwo'`, `'codesearch'`, `'taskweave'`, or an absolute repo path). Never guess which project is active — call `list_projects()` first if unsure.
+2. BEFORE creating any task in an unfamiliar project, call `get_project_schema(project=...)` so you use valid `area`, `kind`, `priority`, `status`, `tags`, and required sections (`what`, `why`, `how`, `verify`, `acceptance`).
+3. PREVENT DUPLICATES: Keep `check_duplicates=True` (default) on `create_task(...)` or call `find_similar_tasks(query_or_id=..., project=...)` first. If a high-overlap task already exists, update or link to it instead of minting a duplicate (`force=True` overrides only when intentionally creating a distinct task).
+4. UPDATE vs MOVE vs INVALIDATE:
+   - Use `update_task(...)` to edit title, priority, area, tags, sections, files, evidence, or check off acceptance items (`check_acceptance=[...]`).
+   - Use `move_task(task_id=..., status=..., project=...)` to change workflow status (`todo`, `inprogress`, `review`, `done`, `cancelled`, `superseded`, `invalidated`). Status transitions are logged in `history`.
+   - Use `invalidate_task(target_id=..., replaced_by=..., reason=..., mode='superseded'|'invalidated', retarget_dependents=True)` when newer work replaces older work — never leave conflicting/obsolete `todo` tasks open.
+   - Use `link_tasks(source_id=..., relation=..., target_id=...)` for typed graph edges (`blocks`, `blocked_by`, `related`, `parent`, `supersedes`, `invalidates`); inverse edges sync automatically.
+5. FINDING WORK TO DO:
+   - Call `next_tasks(project=...)` for ready, unblocked tasks ranked by priority, horizon, and downstream unblock leverage.
+   - Call `list_tasks(project=..., status=..., area=..., tag=..., query=..., created_after=..., updated_after=...)` for filtered browsing (pass `include_terminal=True` to see `done`/`cancelled`/`superseded`/`invalidated` tasks).
+6. VERIFY INTEGRITY: Run `validate_tasks(project=...)` after batch edits, and `task_graph(project=..., repair_inverse=True)` if asymmetric links appear.
+7. MARKDOWN PREVIEWS: Tasks live as JSON. Only use `preview_task_markdown(..., write_temp=True)` when a human needs a temporary `.md` view under `.previews/`, and clean up with `clean_task_previews()`.
 """
 
 mcp = FastMCP("taskweave", instructions=MCP_INSTRUCTIONS)
@@ -83,17 +90,49 @@ def get_project_schema(project: str = "", include_json_schema: bool = True) -> d
 
 
 @mcp.tool()
+def remove_project(name: str) -> dict[str, Any]:
+    """Remove a registered project alias from ~/.taskweave/projects.json."""
+    try:
+        removed = registry.remove_project(name)
+        return {"removed": removed, "name": name}
+    except Exception as exc:
+        return _err(exc)
+
+
+@mcp.tool()
+def set_default_project(name: str) -> dict[str, Any]:
+    """Set the default project alias used when `project` is omitted."""
+    try:
+        return registry.set_default_project(name)
+    except Exception as exc:
+        return _err(exc)
+
+
+@mcp.tool()
+def project_status(project: str = "") -> dict[str, Any]:
+    """Return high-level counts by status, format, priority, and area without listing every task."""
+    try:
+        return service.status_summary(project or None)
+    except Exception as exc:
+        return _err(exc)
+
+
+@mcp.tool()
 def list_tasks(
     project: str = "",
     status: str = "",
     area: str = "",
     kind: str = "",
     priority: str = "",
+    horizon: str = "",
+    blocked: bool | None = None,
     tag: str = "",
     any_tag: bool = False,
     query: str = "",
     created_after: str = "",
+    created_before: str = "",
     updated_after: str = "",
+    updated_before: str = "",
     include_terminal: bool = False,
     limit: int = 50,
 ) -> dict[str, Any]:
@@ -106,11 +145,15 @@ def list_tasks(
             area=area,
             kind=kind,
             priority=priority,
+            horizon=horizon,
+            blocked=blocked,
             tags=tags,
             any_tag=any_tag,
             query=query,
             created_after=created_after,
+            created_before=created_before,
             updated_after=updated_after,
+            updated_before=updated_before,
             include_terminal=include_terminal,
             limit=limit,
         )
@@ -207,10 +250,15 @@ def update_task(
     check_acceptance: list[str] | None = None,
     uncheck_acceptance: list[str] | None = None,
     files: list[str] | None = None,
+    custom_sections: dict[str, str] | None = None,
+    evidence: list[str] | None = None,
     add_evidence: list[str] | None = None,
+    links: dict[str, Any] | None = None,
+    wiki: list[str] | str | None = None,
+    extra: dict[str, Any] | None = None,
     allow_stubs: bool = False,
 ) -> dict[str, Any]:
-    """Update fields, tags, sections, evidence, or acceptance checkboxes on a JSON task."""
+    """Update fields, tags, sections, links, evidence, or acceptance checkboxes on a JSON task."""
     try:
         return service.update_task(
             task_id,
@@ -232,7 +280,12 @@ def update_task(
             check_acceptance=check_acceptance,
             uncheck_acceptance=uncheck_acceptance,
             files=files,
+            custom_sections=custom_sections,
+            evidence=evidence,
             add_evidence=add_evidence,
+            links=links,
+            wiki=wiki,
+            extra=extra,
             allow_stubs=allow_stubs,
         )
     except Exception as exc:
@@ -240,10 +293,10 @@ def update_task(
 
 
 @mcp.tool()
-def move_task(task_id: str, status: str, project: str = "") -> dict[str, Any]:
-    """Move a task to another workflow status (todo, inprogress, review, done, cancelled, superseded)."""
+def move_task(task_id: str, status: str, project: str = "", reason: str = "") -> dict[str, Any]:
+    """Move a task to another workflow status (todo, inprogress, review, done, cancelled, superseded, invalidated) and record the transition in history."""
     try:
-        return service.move_task(task_id, status, project or None)
+        return service.move_task(task_id, status, project or None, reason=reason)
     except Exception as exc:
         return _err(exc)
 
@@ -255,10 +308,11 @@ def link_tasks(
     target_id: str,
     project: str = "",
     remove: bool = False,
+    strict: bool = False,
 ) -> dict[str, Any]:
-    """Add or remove a typed edge (blocks, blocked_by, related, parent, supersedes, invalidates) plus inverse."""
+    """Add or remove a typed edge (blocks, blocked_by, depends_on, related, parent, children, supersedes, invalidates) plus inverse."""
     try:
-        return service.link_tasks(source_id, relation, target_id, project or None, remove=remove)
+        return service.link_tasks(source_id, relation, target_id, project or None, remove=remove, strict=strict)
     except Exception as exc:
         return _err(exc)
 
@@ -291,7 +345,9 @@ def find_similar_tasks(
     query_or_id: str,
     project: str = "",
     include_code: bool = True,
+    include_terminal: bool = True,
     use_semantic: bool | None = None,
+    explain: bool = False,
     limit: int = 8,
 ) -> dict[str, Any]:
     """Compare an idea or existing task against project tasks (plus codesearch code hits when indexed)."""
@@ -300,7 +356,9 @@ def find_similar_tasks(
             query_or_id,
             project or None,
             include_code=include_code,
+            include_terminal=include_terminal,
             use_semantic=use_semantic,
+            explain=explain,
             limit=limit,
         )
     except Exception as exc:
@@ -308,19 +366,45 @@ def find_similar_tasks(
 
 
 @mcp.tool()
-def next_tasks(project: str = "", area: str = "", tag: str = "", limit: int = 10) -> dict[str, Any]:
+def next_tasks(
+    project: str = "",
+    area: str = "",
+    tag: str = "",
+    horizon: str = "",
+    kind: str = "",
+    limit: int = 10,
+) -> dict[str, Any]:
     """Return unblocked active tasks ranked by priority, horizon, and downstream unblock leverage."""
     try:
-        return service.next_tasks(project or None, area=area, tag=tag, limit=limit)
+        return service.next_tasks(
+            project or None,
+            area=area,
+            tag=tag,
+            horizon=horizon,
+            kind=kind,
+            limit=limit,
+        )
     except Exception as exc:
         return _err(exc)
 
 
 @mcp.tool()
-def task_graph(project: str = "", repair_inverse: bool = False) -> dict[str, Any]:
-    """Analyze dependency cycles, broken references, asymmetric links, and stale invalidated references."""
+def task_graph(
+    project: str = "",
+    repair_inverse: bool = False,
+    focus_id: str = "",
+    depth: int = 3,
+    include_mermaid: bool = False,
+) -> dict[str, Any]:
+    """Analyze dependency/hierarchy cycles, critical path, bottlenecks, optional focus_id subgraph, and Mermaid export."""
     try:
-        return service.get_graph(project or None, repair_inverse=repair_inverse)
+        return service.get_graph(
+            project or None,
+            repair_inverse=repair_inverse,
+            focus_id=focus_id,
+            depth=depth,
+            include_mermaid=include_mermaid,
+        )
     except Exception as exc:
         return _err(exc)
 
@@ -330,6 +414,71 @@ def task_tags(project: str = "") -> dict[str, Any]:
     """Summarize tag frequencies and flag any tag-policy mismatches in the project."""
     try:
         return service.list_tags(project or None)
+    except Exception as exc:
+        return _err(exc)
+
+
+@mcp.tool()
+def retag_tasks(
+    project: str = "",
+    mapping: dict[str, str] | None = None,
+    apply_aliases: bool = True,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Batch rename, remove, or alias-normalize tags across JSON tasks."""
+    try:
+        return service.retag_tasks(
+            project or None,
+            mapping=mapping,
+            apply_aliases=apply_aliases,
+            dry_run=dry_run,
+        )
+    except Exception as exc:
+        return _err(exc)
+
+
+@mcp.tool()
+def relocate_tasks(project: str = "", dry_run: bool = False) -> dict[str, Any]:
+    """Move misplaced or stale-slug JSON task files to their canonical layout paths and sync codesearch."""
+    try:
+        return service.relocate_tasks(project or None, dry_run=dry_run)
+    except Exception as exc:
+        return _err(exc)
+
+
+@mcp.tool()
+def batch_update_tasks(
+    task_ids: list[str],
+    project: str = "",
+    status: str | None = None,
+    priority: str | None = None,
+    area: str | None = None,
+    horizon: str | None = None,
+    add_tags: list[str] | None = None,
+    remove_tags: list[str] | None = None,
+    check_all_acceptance: bool = False,
+    add_evidence: list[str] | None = None,
+    reason: str = "",
+    atomic: bool = True,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Atomically update or move multiple JSON tasks in one scan and batched codesearch sync."""
+    try:
+        return service.batch_update_tasks(
+            task_ids,
+            project or None,
+            status=status,
+            priority=priority,
+            area=area,
+            horizon=horizon,
+            add_tags=add_tags,
+            remove_tags=remove_tags,
+            check_all_acceptance=check_all_acceptance,
+            add_evidence=add_evidence,
+            reason=reason,
+            atomic=atomic,
+            dry_run=dry_run,
+        )
     except Exception as exc:
         return _err(exc)
 
@@ -372,10 +521,10 @@ def clean_task_previews(project: str = "", expired_only: bool = False) -> dict[s
 
 
 @mcp.tool()
-def get_roadmap(project: str = "") -> dict[str, Any]:
-    """Build structured horizon and blocked buckets for active tasks in the project."""
+def get_roadmap(project: str = "", out_path: str = "") -> dict[str, Any]:
+    """Build structured horizon and blocked buckets for active tasks in the project, optionally writing Markdown."""
     try:
-        return service.get_roadmap(project or None)
+        return service.get_roadmap(project or None, out_path=out_path or None)
     except Exception as exc:
         return _err(exc)
 
@@ -422,6 +571,174 @@ def default_schema_resource() -> str:
     """Return resolved template and JSON Schema for the current default project."""
     ctx = resolve_project(None)
     return json.dumps(service.get_schema(ctx.project_root), indent=2)
+
+
+_TOOL_PARAM_DOCS: list[tuple[Any, dict[str, str]]] = [
+    (register_project, {
+        "name": "Short alias for future CLI and MCP calls (e.g. 'viwo', 'codesearch', 'taskweave').",
+        "path": "Absolute path to the project repository or tasks root directory.",
+        "set_default": "If true, make this alias the default project when `project` is omitted.",
+        "description": "Optional one-line human description of what this project contains.",
+    }),
+    (init_project, {
+        "project": "Target repo path or registered alias (defaults to current working directory).",
+        "preset": "Schema template preset: 'core' (lightweight), 'strict' (enforces rich sections/tags), or 'virtualworld'.",
+        "fmt": "Config file format: 'yaml' (default) or 'json'.",
+        "storage_dir": "Subdirectory inside the repo where task JSON files live (default 'tasks').",
+        "project_name": "Human-readable project name written into taskweave config.",
+        "overwrite": "If true, overwrite an existing taskweave.(yaml|json) config.",
+    }),
+    (get_project_schema, {
+        "project": "Project alias (from list_projects()) or repo path.",
+        "include_json_schema": "If true (default), include the full effective JSON Schema alongside allowed areas, kinds, statuses, and tag policy.",
+    }),
+    (list_tasks, {
+        "project": "Project alias (from list_projects(), e.g. 'viwo', 'codesearch', 'taskweave') or repo path.",
+        "status": "Optional exact workflow status filter (e.g. 'todo', 'inprogress', 'review', 'done', 'cancelled', 'superseded', 'invalidated').",
+        "area": "Optional area/domain folder filter (check get_project_schema() for valid areas).",
+        "kind": "Optional task kind filter (e.g. 'task', 'bug', 'feature', 'epic', 'chore').",
+        "priority": "Optional priority filter (e.g. 'p0', 'p1', 'p2', 'p3' or 'high', 'medium', 'low').",
+        "tag": "Optional comma-separated tags (e.g. 'search,mcp'). Matches ALL tags unless `any_tag=True`.",
+        "any_tag": "If true, match tasks containing ANY tag in `tag` (OR) instead of requiring ALL tags (AND).",
+        "query": "Optional substring/keyword search across task title, id, tags, and body sections.",
+        "created_after": "Optional lower bound on task creation date ('YYYY-MM-DD' or ISO-8601 timestamp).",
+        "updated_after": "Optional lower bound on task last-updated date ('YYYY-MM-DD' or ISO-8601 timestamp).",
+        "include_terminal": "If false (default), hides terminal tasks (done, cancelled, superseded, invalidated). Set true to include them.",
+        "limit": "Maximum number of tasks to return (default 50).",
+    }),
+    (get_task, {
+        "task_id": "Exact task ID (e.g. 'task-12', 'bug-3').",
+        "project": "Project alias (from list_projects()) or repo path.",
+        "include_preview": "If true, include a rendered Markdown string preview alongside the structured JSON payload.",
+    }),
+    (create_task, {
+        "title": "Clear, concise task title (e.g. 'Add stage-2 reranker support').",
+        "project": "Project alias (from list_projects()) or repo path.",
+        "kind": "Task kind from project schema (e.g. 'task', 'bug', 'feature'). Leave empty for project default.",
+        "area": "Domain/folder area from get_project_schema() (e.g. 'engine', 'ui', 'search').",
+        "priority": "Priority level from project schema (e.g. 'p0', 'p1', 'p2', 'p3').",
+        "status": "Initial workflow status (default 'todo').",
+        "horizon": "Planning horizon bucket (e.g. 'now', 'next', 'later').",
+        "effort": "Optional effort estimate (e.g. 'S', 'M', 'L').",
+        "goal": "Optional parent goal or milestone name.",
+        "tags": "List of lowercase tags (e.g. ['search', 'performance']). Check task_tags() or get_project_schema() for existing tags.",
+        "what": "Concrete description of what needs to be built or fixed.",
+        "why": "Rationale / user impact explaining why this task matters.",
+        "how": "Implementation notes, design approach, or edge cases.",
+        "verify": "Exact verification steps or test commands that prove the task is done.",
+        "acceptance": "List of concrete acceptance criteria strings (stored as checkable items).",
+        "files": "List of repo-relative file paths relevant to this task (forward slashes).",
+        "relations": "Optional typed graph edges dict, e.g. {'blocks': ['task-4'], 'parent': 'task-1', 'related': ['bug-2']}.",
+        "links": "Optional external links dict (PRs, docs, issues).",
+        "custom_sections": "Optional project-specific extra markdown/text sections dict.",
+        "extra": "Optional project-specific metadata fields dict.",
+        "check_duplicates": "If true (default), checks existing tasks (and codesearch if indexed) for high overlap and warns/blocks duplicates unless force=True.",
+        "use_semantic": "Optional override to enable/disable embedding similarity during duplicate checking.",
+        "force": "If true, bypass duplicate-detection guard and create the task anyway.",
+        "allow_stubs": "If true, allow creating minimal draft tasks without filling all strict required sections.",
+    }),
+    (update_task, {
+        "task_id": "Exact task ID to update (e.g. 'task-12').",
+        "project": "Project alias (from list_projects()) or repo path.",
+        "title": "New task title (leave null to keep current).",
+        "priority": "New priority level (leave null to keep current).",
+        "area": "New area/domain (leave null to keep current).",
+        "horizon": "New horizon bucket (leave null to keep current).",
+        "effort": "New effort estimate (leave null to keep current).",
+        "goal": "New goal/milestone (leave null to keep current).",
+        "set_tags": "Replace the entire tag list with these tags.",
+        "add_tags": "Append these tags without removing existing ones.",
+        "remove_tags": "Remove these specific tags from the task.",
+        "what": "Updated 'what' section text.",
+        "why": "Updated 'why' section text.",
+        "how": "Updated 'how' section text.",
+        "verify": "Updated 'verify' section text.",
+        "acceptance": "Replace the full acceptance criteria list.",
+        "check_acceptance": "List of acceptance item substrings or 1-based indices to mark as checked/done.",
+        "uncheck_acceptance": "List of acceptance item substrings or 1-based indices to uncheck.",
+        "files": "Replace the list of associated repo-relative file paths.",
+        "add_evidence": "Append completion/verification evidence notes (e.g. test output, commit SHA, PR link).",
+        "allow_stubs": "If true, skip strict required-section completeness checks during this update.",
+    }),
+    (move_task, {
+        "task_id": "Exact task ID to move (e.g. 'task-12').",
+        "status": "Target workflow status: 'todo', 'inprogress', 'review', 'done', 'cancelled', 'superseded', or 'invalidated'.",
+        "project": "Project alias (from list_projects()) or repo path.",
+    }),
+    (link_tasks, {
+        "source_id": "Source task ID (e.g. 'task-10').",
+        "relation": "Typed edge kind: 'blocks', 'blocked_by', 'related', 'parent', 'supersedes', or 'invalidates'. Inverse edge is synced automatically.",
+        "target_id": "Target task ID (e.g. 'task-12').",
+        "project": "Project alias (from list_projects()) or repo path.",
+        "remove": "If true, remove this edge (and its inverse) instead of adding it.",
+    }),
+    (invalidate_task, {
+        "target_id": "Task ID being superseded or invalidated.",
+        "project": "Project alias (from list_projects()) or repo path.",
+        "replaced_by": "Optional task ID that replaces `target_id` (creates supersedes/superseded_by link).",
+        "reason": "Human-readable explanation of why this task is no longer valid.",
+        "mode": "Terminal status to apply: 'superseded' (replaced by newer task) or 'invalidated' (obsolete/disproven).",
+        "retarget_dependents": "If true and `replaced_by` is provided, automatically re-point open dependents and child subtasks from `target_id` onto `replaced_by`.",
+    }),
+    (find_similar_tasks, {
+        "query_or_id": "Either a free-text idea/description (e.g. 'prune stale vector cache') OR an existing task ID (e.g. 'task-5').",
+        "project": "Project alias (from list_projects()) or repo path.",
+        "include_code": "If true (default), also query codesearch (when indexed) to surface related code files/functions.",
+        "use_semantic": "Optional override to enable/disable vector similarity.",
+        "limit": "Maximum number of similar tasks to return (default 8).",
+    }),
+    (next_tasks, {
+        "project": "Project alias (from list_projects()) or repo path.",
+        "area": "Optional area filter.",
+        "tag": "Optional single tag filter.",
+        "limit": "Maximum number of ready unblocked tasks to return (default 10).",
+    }),
+    (task_graph, {
+        "project": "Project alias (from list_projects()) or repo path.",
+        "repair_inverse": "If true, automatically add missing inverse edges (e.g. missing blocked_by for a blocks edge).",
+    }),
+    (task_tags, {
+        "project": "Project alias (from list_projects()) or repo path.",
+    }),
+    (validate_tasks, {
+        "project": "Project alias (from list_projects()) or repo path.",
+        "strict": "If true, treat warnings as errors.",
+        "allow_stubs": "If true, allow stub tasks with incomplete sections during validation.",
+    }),
+    (preview_task_markdown, {
+        "task_id": "Exact task ID to render as Markdown.",
+        "project": "Project alias (from list_projects()) or repo path.",
+        "write_temp": "If true, also write a temporary .md file under .previews/ (clean up with clean_task_previews()).",
+        "include_frontmatter": "If true (default), include YAML frontmatter at top of rendered Markdown.",
+    }),
+    (clean_task_previews, {
+        "project": "Project alias (from list_projects()) or repo path.",
+        "expired_only": "If true, delete only preview files older than the configured TTL; if false (default), delete all previews.",
+    }),
+    (get_roadmap, {
+        "project": "Project alias (from list_projects()) or repo path.",
+    }),
+    (import_markdown, {
+        "project": "Project alias (from list_projects()) or repo path.",
+        "dry_run": "If true, report what would be imported without writing JSON files.",
+        "remove_md": "If true, delete legacy .md files after lossless JSON conversion.",
+        "only_ids": "Optional list of specific task IDs to import.",
+    }),
+    (verify_migration, {
+        "project": "Project alias (from list_projects()) or repo path.",
+        "only_ids": "Optional list of specific task IDs to verify.",
+    }),
+    (prune_markdown, {
+        "project": "Project alias (from list_projects()) or repo path.",
+        "apply": "If false (default), dry-run only; set true to actually delete verified legacy .md files.",
+        "force": "If true, prune even if minor non-lossless diff warnings exist.",
+    }),
+]
+for _tool_obj, _pdocs in _TOOL_PARAM_DOCS:
+    _props = _tool_obj.parameters.get("properties", {})
+    for _pname, _pdesc in _pdocs.items():
+        if _pname in _props:
+            _props[_pname]["description"] = _pdesc
 
 
 def main() -> None:

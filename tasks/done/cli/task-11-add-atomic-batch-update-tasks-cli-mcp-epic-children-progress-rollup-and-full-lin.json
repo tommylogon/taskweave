@@ -1,0 +1,85 @@
+{
+  "schema_version": 1,
+  "id": "task-11",
+  "kind": "task",
+  "number": 11,
+  "title": "Add atomic batch_update_tasks (CLI & MCP), epic children_progress rollup, and full links/history Markdown rendering",
+  "status": "done",
+  "priority": "medium",
+  "area": "cli",
+  "tags": [
+    "batch",
+    "epics",
+    "markdown",
+    "mcp"
+  ],
+  "created": "2026-11-24",
+  "updated": "2026-11-25",
+  "horizon": "now",
+  "effort": "",
+  "goal": "",
+  "relations": {
+    "blocks": [],
+    "blocked_by": [],
+    "depends_on": [],
+    "related": [],
+    "parent": null,
+    "children": [],
+    "supersedes": [],
+    "superseded_by": [],
+    "invalidates": [],
+    "invalidated_by": []
+  },
+  "sections": {
+    "what": "Add atomic batch_update_tasks across service, CLI (`taskweave batch`), and MCP (`batch_update_tasks`), surface epic/parent `children_progress` and resolved relation summaries in list_tasks/get_task, and render `links` and `history` in Markdown previews.",
+    "why": "Triaging or completing multiple tasks currently requires N separate tool round-trips, epics show zero child completion progress, and rendered Markdown previews omit links and transition history.",
+    "how": "Add batch_update_tasks to service.py, cli.py, and mcp_server.py; add children_progress to _task_summary, resolved_relations to get_task, and links/history sections to render_markdown.",
+    "verify": "C:\\ProgramData\\miniconda3\\python.exe -m pytest F:\\AI\\taskweave\\tests -q",
+    "acceptance": [
+      {
+        "text": "service.batch_update_tasks updates status, priority, area, horizon, tags, acceptance checkboxes, and evidence across a list of task IDs in one scan and codesearch batch upsert",
+        "done": true
+      },
+      {
+        "text": "Supports atomic=True validation so no tasks are partially written if any target fails validation, plus dry_run=True preview mode",
+        "done": true
+      },
+      {
+        "text": "service._task_summary includes children_progress ('done/total') when children exist, get_task includes resolved relation summaries, and render_markdown renders links and status history",
+        "done": true
+      },
+      {
+        "text": "Exposed via CLI taskweave batch and MCP batch_update_tasks tool with unit tests covering batch moves, atomic rollback, epic children_progress, and full Markdown rendering",
+        "done": true
+      }
+    ],
+    "files": [
+      "src/taskweave/service.py",
+      "src/taskweave/render.py",
+      "src/taskweave/cli.py",
+      "src/taskweave/mcp_server.py",
+      "tests/test_cli_and_mcp.py",
+      "tests/test_store_and_json.py"
+    ],
+    "custom": {}
+  },
+  "links": {
+    "wiki": [],
+    "docs": [],
+    "commits": [],
+    "urls": []
+  },
+  "evidence": [
+    "pytest F:\\AI\\taskweave\\tests: 26 passed"
+  ],
+  "invalidation": null,
+  "extra": {},
+  "history": [
+    {
+      "from": "todo",
+      "to": "done",
+      "at": "2026-11-25T10:26:16Z",
+      "reason": "Implemented and verified"
+    }
+  ]
+}

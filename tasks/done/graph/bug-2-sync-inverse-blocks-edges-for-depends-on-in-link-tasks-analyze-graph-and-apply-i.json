@@ -1,0 +1,81 @@
+{
+  "schema_version": 1,
+  "id": "bug-2",
+  "kind": "bug",
+  "number": 2,
+  "title": "Sync inverse blocks edges for depends_on in link_tasks, analyze_graph, and apply_invalidation",
+  "status": "done",
+  "priority": "high",
+  "area": "graph",
+  "tags": [
+    "graph",
+    "relations",
+    "invalidation",
+    "bugs"
+  ],
+  "created": "2026-11-24",
+  "updated": "2026-11-25",
+  "horizon": "now",
+  "effort": "",
+  "goal": "",
+  "relations": {
+    "blocks": [],
+    "blocked_by": [],
+    "depends_on": [],
+    "related": [],
+    "parent": null,
+    "children": [],
+    "supersedes": [],
+    "superseded_by": [],
+    "invalidates": [],
+    "invalidated_by": []
+  },
+  "sections": {
+    "what": "Treat depends_on as inversely paired with blocks during link_tasks_in_memory, analyze_graph asymmetry checks, and apply_invalidation dependent retargeting, and strip orphaned blocks entries from invalidated targets on retarget.",
+    "why": "Linking depends_on currently leaves target.relations['blocks'] empty, analyze_graph misses asymmetric depends_on links, and apply_invalidation --retarget leaves stale blocks edges on invalidated tasks.",
+    "how": "Update link_tasks_in_memory, analyze_graph, and apply_invalidation in src/taskweave/graph.py to pair depends_on <-> blocks cleanly alongside blocked_by <-> blocks.",
+    "verify": "C:\\ProgramData\\miniconda3\\python.exe -m pytest F:\\AI\\taskweave\\tests\\test_graph_invalidation.py -q",
+    "acceptance": [
+      {
+        "text": "graph.py link_tasks_in_memory syncs depends_on with inverse blocks on add and remove without clobbering parallel blocked_by edges",
+        "done": true
+      },
+      {
+        "text": "graph.py analyze_graph flags asymmetric depends_on edges and treats blocks paired with depends_on as symmetric",
+        "done": true
+      },
+      {
+        "text": "graph.py apply_invalidation with retarget_dependents=True removes stale blocks entries from the invalidated target and adds them to replacement for both blocked_by and depends_on",
+        "done": true
+      },
+      {
+        "text": "Unit tests verify depends_on inverse sync, 0 asymmetric warnings, and clean blocks retargeting",
+        "done": true
+      }
+    ],
+    "files": [
+      "src/taskweave/graph.py",
+      "tests/test_graph_invalidation.py"
+    ],
+    "custom": {}
+  },
+  "links": {
+    "wiki": [],
+    "docs": [],
+    "commits": [],
+    "urls": []
+  },
+  "evidence": [
+    "pytest F:\\AI\\taskweave\\tests: 26 passed"
+  ],
+  "invalidation": null,
+  "extra": {},
+  "history": [
+    {
+      "from": "todo",
+      "to": "done",
+      "at": "2026-11-25T10:26:16Z",
+      "reason": "Implemented and verified"
+    }
+  ]
+}

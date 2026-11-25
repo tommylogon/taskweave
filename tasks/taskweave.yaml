@@ -14,10 +14,12 @@ statuses:
 - done
 - cancelled
 - superseded
+- invalidated
 terminal_statuses:
 - done
 - cancelled
 - superseded
+- invalidated
 kinds:
 - task
 - bug

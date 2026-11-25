@@ -1,0 +1,86 @@
+{
+  "schema_version": 1,
+  "id": "bug-4",
+  "kind": "bug",
+  "number": 4,
+  "title": "Fix invalidated terminal status parity across store folder inference, Markdown import, and schema validation",
+  "status": "done",
+  "priority": "high",
+  "area": "storage",
+  "tags": [
+    "invalidated",
+    "storage",
+    "schema",
+    "bugs"
+  ],
+  "created": "2026-11-24",
+  "updated": "2026-11-25",
+  "horizon": "now",
+  "effort": "",
+  "goal": "",
+  "relations": {
+    "blocks": [],
+    "blocked_by": [],
+    "depends_on": [],
+    "related": [],
+    "parent": null,
+    "children": [],
+    "supersedes": [],
+    "superseded_by": [],
+    "invalidates": [],
+    "invalidated_by": []
+  },
+  "sections": {
+    "what": "Include 'invalidated' in store.STATUS_DIR_SET, Markdown status coercion, schema/graph invalidation checks, service terminal_statuses fallbacks, and taskweave's own taskweave.yaml.",
+    "why": "Several modules still hardcode 6 statuses without 'invalidated', misclassifying tasks/invalidated/<area>/ as area='invalidated', coercing Markdown status: invalidated to todo, and skipping schema warnings.",
+    "how": "Add 'invalidated' to STATUS_DIR_SET and _coerce_prose_status in store.py; unify terminal_statuses fallbacks to DEFAULT_TERMINAL_STATUSES across schema.py/service.py/graph.py; update tasks/taskweave.yaml.",
+    "verify": "C:\\ProgramData\\miniconda3\\python.exe -m pytest F:\\AI\\taskweave\\tests -q",
+    "acceptance": [
+      {
+        "text": "store.STATUS_DIR_SET and _coerce_prose_status include invalidated so tasks/invalidated/<area>/... resolves status='invalidated' without false folder anomalies",
+        "done": true
+      },
+      {
+        "text": "parse_markdown_task preserves status='invalidated' and mode='invalidated' metadata on legacy Markdown import",
+        "done": true
+      },
+      {
+        "text": "schema.py, graph.py, service.py, and tasks/taskweave.yaml consistently include invalidated in terminal_statuses and metadata checks",
+        "done": true
+      },
+      {
+        "text": "Unit tests verify invalidated folder inference, Markdown import, and schema validation warnings",
+        "done": true
+      }
+    ],
+    "files": [
+      "src/taskweave/store.py",
+      "src/taskweave/schema.py",
+      "src/taskweave/graph.py",
+      "src/taskweave/service.py",
+      "tasks/taskweave.yaml",
+      "tests/test_graph_invalidation.py",
+      "tests/test_import_md.py"
+    ],
+    "custom": {}
+  },
+  "links": {
+    "wiki": [],
+    "docs": [],
+    "commits": [],
+    "urls": []
+  },
+  "evidence": [
+    "pytest F:\\AI\\taskweave\\tests: 26 passed"
+  ],
+  "invalidation": null,
+  "extra": {},
+  "history": [
+    {
+      "from": "todo",
+      "to": "done",
+      "at": "2026-11-25T10:26:16Z",
+      "reason": "Implemented and verified"
+    }
+  ]
+}

@@ -125,6 +125,30 @@ def render_markdown(task: TaskRecord, *, include_frontmatter: bool = True) -> st
             lines.append(f"- {item}")
         lines.append("")
 
+    link_lines: list[str] = []
+    for link_key in ("wiki", "docs", "commits", "urls"):
+        vals = task.links.get(link_key) or []
+        if vals:
+            link_lines.append(f"- **{link_key}:** " + ", ".join(str(v) for v in vals))
+    if link_lines:
+        lines.append("## Links")
+        lines.append("")
+        lines.extend(link_lines)
+        lines.append("")
+
+    if task.history:
+        lines.append("## History")
+        lines.append("")
+        for entry in task.history:
+            if isinstance(entry, dict):
+                frm = entry.get("from", "?")
+                to = entry.get("to", "?")
+                at = entry.get("at", "")
+                reason = str(entry.get("reason") or "").strip()
+                suffix = f" ({reason})" if reason else ""
+                lines.append(f"- `{at}`: `{frm}` -> `{to}`{suffix}")
+        lines.append("")
+
     return "\n".join(lines).rstrip() + "\n"
 
 

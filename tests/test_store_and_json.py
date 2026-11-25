@@ -191,3 +191,56 @@ def test_compact_json_date_filters_and_batch_retag(tmp_path):
     assert applied["updated_count"] == 2
     t1_after = service.get_task("task-1", proj)["task"]
     assert t1_after["tags"] == ["modern-tag", "javascript"]
+
+
+
+def test_priority_aliases_rich_filters_relocate_batch_and_epic_rollup(tmp_path):
+    """Verify priority alias normalization, multi-value/blocked/date filters, relocate_tasks, batch_update_tasks, and epic children_progress/Markdown links+history."""
+    proj = tmp_path / "rich_proj"
+    proj.mkdir()
+    service.init_project(proj, preset="core")
+
+    epic = service.create_task("Epic Hub", proj, kind="epic", priority="p0", horizon="now", what="Parent epic", acceptance=["Ship"])["id"]
+    t1 = service.create_task("Task Alpha", proj, priority="p1", area="api", horizon="now", what="First", acceptance=["A1"])["id"]
+    t2 = service.create_task("Task Beta", proj, priority="p2", area="ui", horizon="later", what="Second", acceptance=["B1"])["id"]
+
+    # Priority alias in update_task and list_tasks
+    upd = service.update_task(t2, proj, priority="p1", links={"commits": ["abc123"], "urls": ["https://example.com"]})
+    assert upd["updated"] is True
+    assert upd["task"]["priority"] == "high"
+    listed_p1 = service.list_tasks(proj, priority="p1")
+    assert {t["id"] for t in listed_p1["tasks"]} == {t1, t2}
+
+    # Blocked/unblocked, multi-status, horizon, and upper date filters
+    service.link_tasks(t2, "blocked_by", t1, proj)
+    service.link_tasks(t1, "parent", epic, proj)
+    service.link_tasks(t2, "parent", epic, proj)
+    assert {t["id"] for t in service.list_tasks(proj, blocked=True)["tasks"]} == {t2}
+    assert t2 not in {t["id"] for t in service.list_tasks(proj, blocked=False)["tasks"]}
+    assert {t["id"] for t in service.list_tasks(proj, status="todo,inprogress", horizon="later")["tasks"]} == {t2}
+    assert service.list_tasks(proj, created_before="2000-01-01")["total"] == 0
+
+    # Batch update moves t1 to done and updates epic children_progress to 1/2
+    batch = service.batch_update_tasks([t1], proj, status="done", check_all_acceptance=True, add_evidence=["pytest ok"], reason="Done in batch")
+    assert batch["ok"] is True
+    assert batch["updated_ids"] == [t1]
+    epic_row = [t for t in service.list_tasks(proj)["tasks"] if t["id"] == epic][0]
+    assert epic_row["children_progress"] == "1/2"
+    epic_detail = service.get_task(epic, proj, include_preview=True)
+    assert len(epic_detail["resolved_relations"]["children"]) == 2
+
+    # Markdown preview renders links and history
+    t1_md = service.get_task(t1, proj, include_preview=True)["markdown_preview"]
+    assert "## History" in t1_md and "Done in batch" in t1_md
+    t2_md = service.get_task(t2, proj, include_preview=True)["markdown_preview"]
+    assert "## Links" in t2_md and "abc123" in t2_md
+
+    # Relocate misplaced task file clears folder anomalies
+    src_path = Path(service.get_task(t2, proj)["source_path"])
+    misplaced = proj / "tasks" / "done" / "wrong_area" / src_path.name
+    misplaced.parent.mkdir(parents=True, exist_ok=True)
+    src_path.rename(misplaced)
+    assert service.validate_project(proj)["warnings"]
+    reloc = service.relocate_tasks(proj)
+    assert reloc["moved_count"] == 1
+    assert service.validate_project(proj)["warnings"] == []

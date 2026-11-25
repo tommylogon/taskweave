@@ -29,11 +29,11 @@ from .models import (
     today_iso,
 )
 
-STATUS_DIR_SET = {"todo", "inprogress", "in_progress", "in-progress", "review", "done", "cancelled", "canceled", "superseded"}
+STATUS_DIR_SET = {"todo", "inprogress", "in_progress", "in-progress", "review", "done", "cancelled", "canceled", "superseded", "invalidated"}
 TITLE_PREFIX_RE = re.compile(r"^(?:(?:task|bug|epic|chore)(?:[-_ ]+\d+)?)\s*[:\-]\s*", re.IGNORECASE)
 INLINE_META_RE = re.compile(r"^\*\*([A-Za-z][A-Za-z0-9 _/-]*)\s*:?\*\*:?\s*(.*)$")
 DEPS_BLOCK_RE = re.compile(r"<!--\s*deps:start\s*-->.*?<!--\s*deps:end\s*-->\s*", re.DOTALL | re.IGNORECASE)
-SUPERSEDED_MENTION_RE = re.compile(r"(?:superseded|replaced|obsoleted)\s+by\s+((?:task|bug)[-_]\d+)", re.IGNORECASE)
+SUPERSEDED_MENTION_RE = re.compile(r"(?:superseded|replaced|obsoleted|invalidated)\s+by\s+((?:task|bug)[-_]\d+)", re.IGNORECASE)
 
 SECTION_KEY_MAP = {
     "what": "what",
@@ -221,7 +221,7 @@ def _coerce_prose_status(raw_status: str) -> tuple[str, str]:
     if not text:
         return "todo", ""
     low = normalize_status(text)
-    if low in {"todo", "inprogress", "review", "done", "cancelled", "superseded"}:
+    if low in {"todo", "inprogress", "review", "done", "cancelled", "superseded", "invalidated"}:
         return low, ""
     if "implemented" in low and "planned" in low:
         return "inprogress", text
@@ -233,6 +233,8 @@ def _coerce_prose_status(raw_status: str) -> tuple[str, str]:
         return "done", text
     if "cancel" in low:
         return "cancelled", text
+    if "invalidat" in low:
+        return "invalidated", text
     if "supersed" in low:
         return "superseded", text
     return "todo", text
@@ -362,17 +364,19 @@ def parse_markdown_task(path: Path, ctx: ProjectContext) -> tuple[TaskRecord | N
     links = normalize_links({"wiki": fm.get("wiki")})
 
     invalidation = None
-    if status == "superseded" or relations["superseded_by"] or relations["invalidated_by"]:
+    if status in {"superseded", "invalidated"} or relations["superseded_by"] or relations["invalidated_by"]:
         sup_match = SUPERSEDED_MENTION_RE.search(cleaned_body)
         by_id = (
             (relations["superseded_by"][0] if relations["superseded_by"] else None)
             or (relations["invalidated_by"][0] if relations["invalidated_by"] else None)
             or (normalize_ref_id(sup_match.group(1)) if sup_match else None)
         )
-        if by_id and by_id not in relations["superseded_by"]:
-            relations["superseded_by"].append(by_id)
+        inv_mode = "invalidated" if (status == "invalidated" or (relations["invalidated_by"] and status != "superseded")) else "superseded"
+        rel_target_key = "invalidated_by" if inv_mode == "invalidated" else "superseded_by"
+        if by_id and by_id not in relations[rel_target_key]:
+            relations[rel_target_key].append(by_id)
         invalidation = {
-            "mode": "superseded",
+            "mode": inv_mode,
             "by": by_id,
             "reason": str(fm.get("invalidation_reason") or "").strip(),
             "at": updated or created or "",
@@ -381,6 +385,7 @@ def parse_markdown_task(path: Path, ctx: ProjectContext) -> tuple[TaskRecord | N
     known_fm = {
         "id", "title", "kind", "type", "status", "area", "priority", "tags",
         "created", "updated", "filed", "horizon", "effort", "goal", "wiki",
+        "invalidation_reason",
         "blocks", "blocked_by", "depends_on", "related", "parent", "children",
         "supersedes", "superseded_by", "invalidates", "invalidated_by",
     }
@@ -567,7 +572,13 @@ def write_new_task(ctx: ProjectContext, task: TaskRecord) -> Path:
     return dest
 
 
-def save_task(ctx: ProjectContext, task: TaskRecord, *, relocate: bool = True) -> Path:
+def save_task(
+    ctx: ProjectContext,
+    task: TaskRecord,
+    *,
+    relocate: bool = True,
+    sync_codesearch: bool = True,
+) -> Path:
     """Persist an updated TaskRecord as JSON, relocating status/area folders when needed."""
     old_path = task.source_path if task.source_format == "json" else None
     dest = target_path_for_task(task, ctx, ext=".json") if relocate or old_path is None else old_path
@@ -581,9 +592,10 @@ def save_task(ctx: ProjectContext, task: TaskRecord, *, relocate: bool = True) -
         removed_paths.append(old_path)
     task.source_path = dest
     task.source_format = "json"
-    from .similarity import upsert_task_in_codesearch
+    if sync_codesearch:
+        from .similarity import upsert_task_in_codesearch
 
-    upsert_task_in_codesearch(ctx, [dest], removed_paths=removed_paths)
+        upsert_task_in_codesearch(ctx, [dest], removed_paths=removed_paths)
     return dest
 
 

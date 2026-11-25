@@ -28,7 +28,7 @@ TASK_DIR_CANDIDATES = (
     Path("docs") / "virtualWorld" / "dev_tasks",
 )
 
-STATUS_FOLDER_MARKERS = {"todo", "inprogress", "in_progress", "review", "done", "cancelled", "superseded"}
+STATUS_FOLDER_MARKERS = {"todo", "inprogress", "in_progress", "review", "done", "cancelled", "superseded", "invalidated"}
 
 
 @dataclass(frozen=True)
@@ -146,6 +146,15 @@ def _detect_virtualworld_defaults(project_root: Path, tasks_dir: Path) -> dict[s
     return None
 
 
+def _find_repo_root(start: Path) -> Path:
+    """Walk up parents from a nested tasks_dir (e.g. docs/virtualWorld/dev_tasks) to the repo root."""
+    markers = (".git", ".codesearch", "pyproject.toml", "package.json")
+    for candidate in start.parents:
+        if any((candidate / m).exists() for m in markers):
+            return candidate
+    return start.parent
+
+
 def resolve_project(target: str | Path | None = None) -> ProjectContext:
     """Resolve any project root, alias, or tasks directory into a ProjectContext."""
     resolved = resolve_target_path(target)
@@ -158,7 +167,7 @@ def resolve_project(target: str | Path | None = None) -> ProjectContext:
 
     if _looks_like_tasks_dir(resolved) and not (resolved / ".git").exists():
         tasks_dir = resolved
-        project_root = resolved.parent
+        project_root = _find_repo_root(resolved)
         config_path = _find_config_in_dir(tasks_dir) or _find_config_in_dir(project_root)
     else:
         project_root = resolved
@@ -223,7 +232,7 @@ def write_project_config(
     resolved = resolve_target_path(target)
     if _looks_like_tasks_dir(resolved) and not (resolved / ".git").exists():
         tasks_dir = resolved
-        project_root = resolved.parent
+        project_root = _find_repo_root(resolved)
     else:
         project_root = resolved
         tasks_dir = (project_root / storage_dir).resolve()

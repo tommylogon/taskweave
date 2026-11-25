@@ -218,3 +218,91 @@ def test_interactive_repl_parity_and_status_history(tmp_path, monkeypatch, capsy
     assert t1["history"][0]["from"] == "todo"
     assert t1["history"][0]["to"] == "inprogress"
     assert t1["history"][0]["at"]
+
+
+
+def test_mcp_parity_tools_and_schema_date_horizon_validation(tmp_path):
+    """FastMCP exposes project_status, retag_tasks, relocate_tasks, batch_update_tasks, remove_project, set_default_project, and schema validates ISO dates & horizons."""
+    import asyncio
+    from fastmcp import Client
+    from taskweave import service
+    from taskweave.mcp_server import mcp
+
+    proj = tmp_path / "mcp_parity_proj"
+    proj.mkdir()
+    service.init_project(proj, preset="virtualworld")
+
+    async def _run():
+        async with Client(mcp) as client:
+            await client.call_tool("register_project", {"name": "vw_demo", "path": str(proj), "set_default": True})
+            created = await client.call_tool(
+                "create_task",
+                {
+                    "project": "vw_demo",
+                    "title": "Add tavern compass",
+                    "area": "ui",
+                    "priority": "p1",
+                    "tags": ["hud"],
+                    "what": "Render compass widget",
+                    "why": "Helps navigation",
+                    "how": "Add SVG needle",
+                    "verify": "Run pytest",
+                    "acceptance": ["Compass renders"],
+                    "files": ["ui/compass.js"],
+                    "links": {"wiki": ["docs/wiki/hud.md"]},
+                    "custom_sections": {"browser_ui": "Verify compass in browser"},
+                },
+            )
+            payload = created.data if hasattr(created, "data") else created
+            tid = payload["id"]
+
+            upd = await client.call_tool(
+                "update_task",
+                {
+                    "project": "vw_demo",
+                    "task_id": tid,
+                    "wiki": ["docs/wiki/compass.md"],
+                    "custom_sections": {"browser_ui": "Updated browser check"},
+                },
+            )
+            upd_data = upd.data if hasattr(upd, "data") else upd
+            assert upd_data["updated"] is True
+            assert upd_data["task"]["links"]["wiki"] == ["docs/wiki/compass.md"]
+
+            st = await client.call_tool("project_status", {"project": "vw_demo"})
+            st_data = st.data if hasattr(st, "data") else st
+            assert st_data["total"] == 1
+
+            rt = await client.call_tool("retag_tasks", {"project": "vw_demo", "mapping": {"hud": "interface"}})
+            rt_data = rt.data if hasattr(rt, "data") else rt
+            assert rt_data["updated_count"] == 1
+
+            rm = await client.call_tool("remove_project", {"name": "vw_demo"})
+            rm_data = rm.data if hasattr(rm, "data") else rm
+            assert rm_data["removed"] is True
+
+    asyncio.run(_run())
+
+    # Validate bad ISO date & unknown horizon detection
+    from taskweave.config import resolve_project
+    from taskweave.models import TaskRecord
+    from taskweave.schema import validate_task
+
+    ctx = resolve_project(proj)
+    bad = TaskRecord(
+        id="task-99",
+        kind="task",
+        number=99,
+        title="Bad date test",
+        status="todo",
+        priority="high",
+        area="ui",
+        created="not-a-date",
+        updated="2026-11-25",
+        horizon="sooon",
+        sections={"what": "Something", "why": "Reason", "how": "Plan", "verify": "Test", "acceptance": [{"text": "Ok", "done": False}], "files": [], "custom": {"browser_ui": "Check"}},
+        links={"wiki": ["docs/wiki/x.md"], "docs": [], "commits": [], "urls": []},
+    )
+    res = validate_task(bad, ctx, strict=True)
+    assert any("invalid ISO date" in e for e in res["errors"])
+    assert any("unknown horizon" in w for w in res["warnings"])

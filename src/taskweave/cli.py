@@ -106,17 +106,26 @@ def _cmd_schema(args: argparse.Namespace) -> int:
 
 
 def _cmd_list(args: argparse.Namespace) -> int:
+    blocked_flag: bool | None = None
+    if getattr(args, "blocked", False):
+        blocked_flag = True
+    elif getattr(args, "unblocked", False):
+        blocked_flag = False
     res = service.list_tasks(
         _target_from_args(args),
         status=args.status or "",
         area=args.area or "",
         kind=args.kind or "",
         priority=args.priority or "",
+        horizon=getattr(args, "horizon", "") or "",
+        blocked=blocked_flag,
         tags=args.tag or None,
         any_tag=args.any_tag,
         query=args.query or "",
         created_after=args.created_after or "",
+        created_before=getattr(args, "created_before", "") or "",
         updated_after=args.updated_after or "",
+        updated_before=getattr(args, "updated_before", "") or "",
         include_terminal=args.all,
         limit=args.limit,
     )
@@ -204,6 +213,14 @@ def _cmd_new(args: argparse.Namespace) -> int:
 
 
 def _cmd_set(args: argparse.Namespace) -> int:
+    custom_sec: dict[str, str] | None = None
+    if getattr(args, "custom_section", None):
+        custom_sec = {}
+        for item in args.custom_section:
+            if "=" in item:
+                k, v = item.split("=", 1)
+                if k.strip():
+                    custom_sec[k.strip()] = v.strip()
     res = service.update_task(
         args.id,
         _target_from_args(args),
@@ -224,7 +241,9 @@ def _cmd_set(args: argparse.Namespace) -> int:
         check_acceptance=args.check,
         uncheck_acceptance=args.uncheck,
         files=args.files,
+        custom_sections=custom_sec,
         add_evidence=args.evidence,
+        wiki=getattr(args, "wiki", None),
         allow_stubs=args.allow_stubs,
     )
     if args.json:
@@ -238,7 +257,12 @@ def _cmd_set(args: argparse.Namespace) -> int:
 
 
 def _cmd_move(args: argparse.Namespace) -> int:
-    res = service.move_task(args.id, args.status, _target_from_args(args))
+    res = service.move_task(
+        args.id,
+        args.status,
+        _target_from_args(args),
+        reason=getattr(args, "reason", "") or "",
+    )
     if args.json:
         return _print_json(res, code=0 if res.get("moved") else 1)
     if not res.get("moved"):
@@ -250,11 +274,20 @@ def _cmd_move(args: argparse.Namespace) -> int:
 
 
 def _cmd_link(args: argparse.Namespace, *, remove: bool = False) -> int:
-    res = service.link_tasks(args.source, args.relation, args.target, _target_from_args(args), remove=remove)
+    res = service.link_tasks(
+        args.source,
+        args.relation,
+        args.target,
+        _target_from_args(args),
+        remove=remove,
+        strict=bool(getattr(args, "strict", False)),
+    )
     if args.json:
         return _print_json(res)
     verb = "Unlinked" if remove else "Linked"
     print(f"{verb} {res['source']} --[{res['relation']}]--> {res['target']} (saved: {', '.join(res['updated_ids']) or 'none'})")
+    for warn in res.get("warnings") or []:
+        print(f"warn: {warn}")
     return 0
 
 
@@ -283,6 +316,7 @@ def _cmd_similar(args: argparse.Namespace) -> int:
         args.query,
         _target_from_args(args),
         include_code=not args.no_code,
+        include_terminal=not bool(getattr(args, "active_only", False)),
         use_semantic=(False if getattr(args, "no_semantic", False) else None),
         explain=bool(getattr(args, "explain", False)),
         limit=args.limit,
@@ -310,12 +344,23 @@ def _cmd_similar(args: argparse.Namespace) -> int:
 
 
 def _cmd_graph(args: argparse.Namespace) -> int:
-    res = service.get_graph(_target_from_args(args), repair_inverse=args.repair)
+    res = service.get_graph(
+        _target_from_args(args),
+        repair_inverse=args.repair,
+        focus_id=getattr(args, "focus", "") or "",
+        include_mermaid=bool(getattr(args, "mermaid", False)),
+    )
     if args.json:
         return _print_json(res)
+    if getattr(args, "mermaid", False) and res.get("mermaid"):
+        print(res["mermaid"], end="")
+        return 0
     print(f"Graph for {res['project']}: {res['node_count']} task(s), {res['edge_count']} relation(s)")
+    if res.get("critical_path"):
+        print("  Critical path: " + " -> ".join(res["critical_path"]))
     for label, key in (
         ("Dependency cycles", "dependency_cycles"),
+        ("Hierarchy cycles", "hierarchy_cycles"),
         ("Supersession cycles", "supersession_cycles"),
         ("Broken refs", "broken_refs"),
         ("Self refs", "self_refs"),
@@ -329,7 +374,14 @@ def _cmd_graph(args: argparse.Namespace) -> int:
 
 
 def _cmd_next(args: argparse.Namespace) -> int:
-    res = service.next_tasks(_target_from_args(args), area=args.area or "", tag=args.tag or "", limit=args.limit)
+    res = service.next_tasks(
+        _target_from_args(args),
+        area=args.area or "",
+        tag=args.tag or "",
+        horizon=getattr(args, "horizon", "") or "",
+        kind=getattr(args, "kind", "") or "",
+        limit=args.limit,
+    )
     if args.json:
         return _print_json(res)
     if not res["next"]:
@@ -337,6 +389,44 @@ def _cmd_next(args: argparse.Namespace) -> int:
         return 0
     for item in res["next"]:
         print(f"{item['id']:10} score={item['score']:<4} {item['priority']:8} unblocks={item['unblocks_total']}  {item['title']}")
+    return 0
+
+
+def _cmd_relocate(args: argparse.Namespace) -> int:
+    res = service.relocate_tasks(_target_from_args(args), dry_run=args.dry_run)
+    if args.json:
+        return _print_json(res)
+    verb = "Would relocate" if args.dry_run else "Relocated"
+    print(f"{verb} {res['moved_count']} task file(s) in {res['project']}")
+    for mv in res["moves"][:20]:
+        print(f"  {mv['id']}: {mv['from']} -> {mv['to']}")
+    return 0
+
+
+def _cmd_batch(args: argparse.Namespace) -> int:
+    res = service.batch_update_tasks(
+        args.ids,
+        _target_from_args(args),
+        status=args.status,
+        priority=args.priority,
+        area=args.area,
+        horizon=args.horizon,
+        add_tags=args.add_tag,
+        remove_tags=args.remove_tag,
+        check_all_acceptance=args.check_all,
+        add_evidence=args.evidence,
+        reason=args.reason or "",
+        atomic=not args.non_atomic,
+        dry_run=args.dry_run,
+    )
+    if args.json:
+        return _print_json(res, code=0 if res.get("ok") else 1)
+    if not res.get("ok"):
+        for err in res.get("errors", []):
+            print(f"error: {err}", file=sys.stderr)
+        return 1
+    verb = "Would update" if args.dry_run else "Updated"
+    print(f"{verb} {res['updated_count']} task(s): {', '.join(res['updated_ids'])}")
     return 0
 
 
@@ -562,11 +652,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_list.add_argument("--area", default="")
     p_list.add_argument("--kind", default="")
     p_list.add_argument("--priority", default="")
+    p_list.add_argument("--horizon", default="")
+    p_list.add_argument("--blocked", action="store_true", help="Only show tasks with open blockers")
+    p_list.add_argument("--unblocked", action="store_true", help="Only show tasks with no open blockers")
     p_list.add_argument("--tag", action="append", default=[], help="Filter by tag (repeatable)")
     p_list.add_argument("--any-tag", action="store_true", help="Match any listed tag instead of all")
     p_list.add_argument("-q", "--query", default="")
     p_list.add_argument("--created-after", default="", help="Include tasks created on or after YYYY-MM-DD")
+    p_list.add_argument("--created-before", default="", help="Include tasks created on or before YYYY-MM-DD")
     p_list.add_argument("--updated-after", default="", help="Include tasks updated on or after YYYY-MM-DD")
+    p_list.add_argument("--updated-before", default="", help="Include tasks updated on or before YYYY-MM-DD")
     p_list.add_argument("-a", "--all", action="store_true", help="Include done/cancelled/superseded/invalidated")
     p_list.add_argument("--limit", type=int, default=100)
     p_list.add_argument("--json", action="store_true")
@@ -624,12 +719,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_set.add_argument("--uncheck", nargs="*", default=None)
     p_set.add_argument("--files", nargs="*", default=None)
     p_set.add_argument("--evidence", nargs="*", default=None)
+    p_set.add_argument("--wiki", nargs="*", default=None)
+    p_set.add_argument("--custom-section", action="append", default=None, help="Set custom section key=value")
     p_set.add_argument("--allow-stubs", action="store_true")
     p_set.add_argument("--json", action="store_true")
 
     p_move = sub.add_parser("move", parents=[shared], help="Move task to another workflow status")
     p_move.add_argument("id")
     p_move.add_argument("status")
+    p_move.add_argument("--reason", default="", help="Optional reason recorded in transition history")
     p_move.add_argument("--json", action="store_true")
 
     for name in ("link", "unlink"):
@@ -637,6 +735,7 @@ def build_parser() -> argparse.ArgumentParser:
         p_lnk.add_argument("source")
         p_lnk.add_argument("relation", choices=list(RELATION_KEYS))
         p_lnk.add_argument("target")
+        p_lnk.add_argument("--strict", action="store_true", help="Reject link if it introduces a cycle")
         p_lnk.add_argument("--json", action="store_true")
 
     p_inv = sub.add_parser("invalidate", parents=[shared], aliases=["supersede"], help="Mark task superseded/invalidated and wire replacement")
@@ -650,6 +749,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_sim = sub.add_parser("similar", parents=[shared], help="Check duplicate/related tasks and codesearch hits")
     p_sim.add_argument("query")
     p_sim.add_argument("--no-code", action="store_true")
+    p_sim.add_argument("--active-only", action="store_true", help="Exclude terminal tasks from similarity matches")
     p_sim.add_argument("--no-semantic", action="store_true", help="Use fast FTS keyword matching instead of semantic vectors")
     p_sim.add_argument("--explain", action="store_true", help="Use optional LLM helper to explain merge/supersede rationale")
     p_sim.add_argument("--limit", type=int, default=8)
@@ -657,13 +757,36 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_graph = sub.add_parser("graph", parents=[shared], help="Inspect dependency/invalidation graph & cycles")
     p_graph.add_argument("--repair", action="store_true", help="Sync missing inverse links across JSON files")
+    p_graph.add_argument("--focus", default="", help="Optional task ID for transitive neighborhood subgraph")
+    p_graph.add_argument("--mermaid", action="store_true", help="Render Mermaid flowchart LR output")
     p_graph.add_argument("--json", action="store_true")
 
     p_next = sub.add_parser("next", parents=[shared], help="Recommend top ready tasks")
     p_next.add_argument("--area", default="")
     p_next.add_argument("--tag", default="")
+    p_next.add_argument("--horizon", default="")
+    p_next.add_argument("--kind", default="")
     p_next.add_argument("--limit", type=int, default=10)
     p_next.add_argument("--json", action="store_true")
+
+    p_reloc = sub.add_parser("relocate", parents=[shared], help="Relocate misplaced or stale-slug JSON tasks to canonical paths")
+    p_reloc.add_argument("--dry-run", action="store_true")
+    p_reloc.add_argument("--json", action="store_true")
+
+    p_batch = sub.add_parser("batch", parents=[shared], help="Atomically update or move multiple JSON tasks")
+    p_batch.add_argument("ids", nargs="+")
+    p_batch.add_argument("--status", default=None)
+    p_batch.add_argument("--priority", default=None)
+    p_batch.add_argument("--area", default=None)
+    p_batch.add_argument("--horizon", default=None)
+    p_batch.add_argument("--add-tag", nargs="*", default=None)
+    p_batch.add_argument("--remove-tag", nargs="*", default=None)
+    p_batch.add_argument("--check-all", action="store_true")
+    p_batch.add_argument("--evidence", nargs="*", default=None)
+    p_batch.add_argument("--reason", default="")
+    p_batch.add_argument("--non-atomic", action="store_true")
+    p_batch.add_argument("--dry-run", action="store_true")
+    p_batch.add_argument("--json", action="store_true")
 
     p_road = sub.add_parser("roadmap", parents=[shared], help="Group active work into horizon/blocked buckets")
     p_road.add_argument("--out", default=None)
@@ -764,6 +887,10 @@ def main(argv: list[str] | None = None) -> int:
             return _cmd_tags(args)
         if args.cmd == "retag":
             return _cmd_retag(args)
+        if args.cmd == "relocate":
+            return _cmd_relocate(args)
+        if args.cmd == "batch":
+            return _cmd_batch(args)
         if args.cmd == "validate":
             return _cmd_validate(args)
         if args.cmd == "preview":

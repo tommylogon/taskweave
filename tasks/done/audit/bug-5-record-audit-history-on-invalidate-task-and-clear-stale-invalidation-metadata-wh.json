@@ -1,0 +1,83 @@
+{
+  "schema_version": 1,
+  "id": "bug-5",
+  "kind": "bug",
+  "number": 5,
+  "title": "Record audit history on invalidate_task and clear stale invalidation metadata when reopening tasks",
+  "status": "done",
+  "priority": "medium",
+  "area": "audit",
+  "tags": [
+    "audit",
+    "history",
+    "invalidation",
+    "workflow"
+  ],
+  "created": "2026-11-24",
+  "updated": "2026-11-25",
+  "horizon": "now",
+  "effort": "",
+  "goal": "",
+  "relations": {
+    "blocks": [],
+    "blocked_by": [],
+    "depends_on": [],
+    "related": [],
+    "parent": null,
+    "children": [],
+    "supersedes": [],
+    "superseded_by": [],
+    "invalidates": [],
+    "invalidated_by": []
+  },
+  "sections": {
+    "what": "Log status transitions (including reason) to task.history during invalidate_task(), add optional reason to move_task(), and clear stale task.invalidation metadata when moving a task back to an active status.",
+    "why": "invalidate_task bypasses status transition history logging, and reopening a superseded/invalidated task leaves task.invalidation populated so analyze_graph keeps flagging active tasks with stale-invalidated warnings.",
+    "how": "Append {from, to, at, reason} to target.history in service.invalidate_task; add optional reason='' to move_task (CLI --reason, MCP reason) and reset task.invalidation=None when moving out of terminal status.",
+    "verify": "C:\\ProgramData\\miniconda3\\python.exe -m pytest F:\\AI\\taskweave\\tests\\test_graph_invalidation.py -q",
+    "acceptance": [
+      {
+        "text": "service.invalidate_task records status transition with reason in target.history when track_status_history is enabled",
+        "done": true
+      },
+      {
+        "text": "service.move_task accepts optional reason parameter logged in history and clears stale task.invalidation metadata when reopening a task to a non-terminal status",
+        "done": true
+      },
+      {
+        "text": "MCP move_task and CLI move expose optional reason parameter/flag",
+        "done": true
+      },
+      {
+        "text": "Unit tests verify history audit trail on invalidate_task and clean reopening via move_task without false stale-invalidated warnings",
+        "done": true
+      }
+    ],
+    "files": [
+      "src/taskweave/service.py",
+      "src/taskweave/cli.py",
+      "src/taskweave/mcp_server.py",
+      "tests/test_graph_invalidation.py"
+    ],
+    "custom": {}
+  },
+  "links": {
+    "wiki": [],
+    "docs": [],
+    "commits": [],
+    "urls": []
+  },
+  "evidence": [
+    "pytest F:\\AI\\taskweave\\tests: 26 passed"
+  ],
+  "invalidation": null,
+  "extra": {},
+  "history": [
+    {
+      "from": "todo",
+      "to": "done",
+      "at": "2026-11-25T10:26:16Z",
+      "reason": "Implemented and verified"
+    }
+  ]
+}

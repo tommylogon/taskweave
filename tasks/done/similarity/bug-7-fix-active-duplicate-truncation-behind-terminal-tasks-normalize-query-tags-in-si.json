@@ -1,0 +1,86 @@
+{
+  "schema_version": 1,
+  "id": "bug-7",
+  "kind": "bug",
+  "number": 7,
+  "title": "Fix active duplicate truncation behind terminal tasks, normalize query_tags in similarity, and validate ISO dates and horizons",
+  "status": "done",
+  "priority": "medium",
+  "area": "similarity",
+  "tags": [
+    "similarity",
+    "dedupe",
+    "schema",
+    "validation"
+  ],
+  "created": "2026-11-24",
+  "updated": "2026-11-25",
+  "horizon": "now",
+  "effort": "",
+  "goal": "",
+  "relations": {
+    "blocks": [],
+    "blocked_by": [],
+    "depends_on": [],
+    "related": [],
+    "parent": null,
+    "children": [],
+    "supersedes": [],
+    "superseded_by": [],
+    "invalidates": [],
+    "invalidated_by": []
+  },
+  "sections": {
+    "what": "Prevent terminal tasks from crowding out active potential_duplicate matches in find_similar(limit=5), normalize query_tags, add include_terminal filtering, and validate created/updated ISO dates, horizon typos, and template config consistency in schema.py.",
+    "why": "Having 5 closed historical tasks on a topic hides open duplicate tasks during create_task, unnormalized query_tags get 0 tag overlap, and malformed dates or horizon typos fail silently.",
+    "how": "Normalize query_tags in similarity.find_similar, prioritize or check all potential_duplicate matches before slicing top_matches[:limit], add include_terminal filter, and add ISO date + horizon + config sanity checks in schema.py.",
+    "verify": "C:\\ProgramData\\miniconda3\\python.exe -m pytest F:\\AI\\taskweave\\tests -q",
+    "acceptance": [
+      {
+        "text": "find_similar normalizes query_tags via project tag policy and aliases before computing tag similarity and suggested_tags",
+        "done": true
+      },
+      {
+        "text": "Active open potential_duplicate tasks are never hidden behind limit=5 closed/terminal tasks during create_task duplicate detection",
+        "done": true
+      },
+      {
+        "text": "find_similar_tasks supports include_terminal (CLI --active-only, MCP include_terminal) to filter out terminal tasks when desired",
+        "done": true
+      },
+      {
+        "text": "schema.py validates ISO dates on created/updated, warns on unknown horizon values, and checks project config status/priority consistency in validate_project",
+        "done": true
+      }
+    ],
+    "files": [
+      "src/taskweave/similarity.py",
+      "src/taskweave/schema.py",
+      "src/taskweave/service.py",
+      "src/taskweave/cli.py",
+      "src/taskweave/mcp_server.py",
+      "tests/test_similarity_codesearch.py",
+      "tests/test_config_schema.py"
+    ],
+    "custom": {}
+  },
+  "links": {
+    "wiki": [],
+    "docs": [],
+    "commits": [],
+    "urls": []
+  },
+  "evidence": [
+    "pytest F:\\AI\\taskweave\\tests: 26 passed"
+  ],
+  "invalidation": null,
+  "extra": {},
+  "history": [
+    {
+      "from": "todo",
+      "to": "done",
+      "at": "2026-11-25T10:26:16Z",
+      "reason": "Implemented and verified"
+    }
+  ]
+}

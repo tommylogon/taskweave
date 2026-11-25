@@ -1,0 +1,77 @@
+{
+  "schema_version": 1,
+  "id": "bug-3",
+  "kind": "bug",
+  "number": 3,
+  "title": "Normalize priority aliases (p0-p3, urgent, normal) in update_task and list_tasks",
+  "status": "done",
+  "priority": "high",
+  "area": "service",
+  "tags": [
+    "priority",
+    "mcp",
+    "validation",
+    "bugs"
+  ],
+  "created": "2026-11-24",
+  "updated": "2026-11-25",
+  "horizon": "now",
+  "effort": "",
+  "goal": "",
+  "relations": {
+    "blocks": [],
+    "blocked_by": [],
+    "depends_on": [],
+    "related": [],
+    "parent": null,
+    "children": [],
+    "supersedes": [],
+    "superseded_by": [],
+    "invalidates": [],
+    "invalidated_by": []
+  },
+  "sections": {
+    "what": "Normalize priority aliases (p0->critical, p1->high, p2->medium, p3->low, normal->medium, urgent->critical) in service.update_task() and service.list_tasks() while preserving custom project priorities.",
+    "why": "MCP docstrings advertise p0/p1/p2/p3 priority values, yet update_task('task-1', priority='p0') fails JSON Schema validation and list_tasks(priority='p1') returns 0 tasks.",
+    "how": "Add _resolve_priority(raw, ctx) in service.py calling normalize_priority when raw is not explicitly in configured custom priorities; use in create_task, update_task, and list_tasks.",
+    "verify": "C:\\ProgramData\\miniconda3\\python.exe -m pytest F:\\AI\\taskweave\\tests\\test_store_and_json.py -q",
+    "acceptance": [
+      {
+        "text": "service.update_task normalizes priority aliases (p0-p3, urgent, normal) unless the raw value is an explicit custom priority in project config",
+        "done": true
+      },
+      {
+        "text": "service.list_tasks normalizes priority filter aliases so list_tasks(priority='p1') matches high-priority tasks as advertised in MCP docs",
+        "done": true
+      },
+      {
+        "text": "Unit tests verify p0/p1/p2/p3 create, update, and list filtering alongside custom project priority names",
+        "done": true
+      }
+    ],
+    "files": [
+      "src/taskweave/service.py",
+      "tests/test_store_and_json.py"
+    ],
+    "custom": {}
+  },
+  "links": {
+    "wiki": [],
+    "docs": [],
+    "commits": [],
+    "urls": []
+  },
+  "evidence": [
+    "pytest F:\\AI\\taskweave\\tests: 26 passed"
+  ],
+  "invalidation": null,
+  "extra": {},
+  "history": [
+    {
+      "from": "todo",
+      "to": "done",
+      "at": "2026-11-25T10:26:16Z",
+      "reason": "Implemented and verified"
+    }
+  ]
+}

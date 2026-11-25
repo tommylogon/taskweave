@@ -10,17 +10,22 @@ from .graph import (
     analyze_graph,
     apply_invalidation,
     build_roadmap,
+    critical_path_and_bottlenecks,
     link_tasks_in_memory,
     open_blockers_for,
     recommend_next,
+    render_graph_mermaid,
+    task_subgraph,
 )
 from .models import (
+    DEFAULT_TERMINAL_STATUSES,
     PRIORITY_WEIGHT,
     RELATION_KEYS,
     TaskRecord,
     normalize_acceptance,
     normalize_files,
     normalize_links,
+    normalize_priority,
     normalize_ref_id,
     normalize_relations,
     normalize_status,
@@ -30,7 +35,13 @@ from .models import (
     today_iso,
 )
 from .render import clean_previews, render_markdown, render_roadmap_markdown, write_temp_preview
-from .schema import build_task_json_schema, compile_validator, load_baseline_ids, validate_task
+from .schema import (
+    build_task_json_schema,
+    compile_validator,
+    load_baseline_ids,
+    validate_project_config,
+    validate_task,
+)
 from .store import (
     ScanResult,
     allocate_next_number,
@@ -38,10 +49,25 @@ from .store import (
     load_tasks,
     prune_migrated_markdown,
     save_task,
+    target_path_for_task,
     verify_markdown_migration,
     write_new_task,
 )
-from .similarity import find_similar
+from .similarity import find_similar, upsert_task_in_codesearch
+
+
+def _terminal_statuses(ctx: ProjectContext) -> set[str]:
+    return set(ctx.config.get("terminal_statuses") or DEFAULT_TERMINAL_STATUSES)
+
+
+def _resolve_priority(raw: str, ctx: ProjectContext) -> str:
+    cleaned = str(raw or "").strip().lower()
+    if not cleaned:
+        return ""
+    configured = {str(p).strip().lower() for p in (ctx.config.get("priorities") or []) if str(p).strip()}
+    if cleaned in configured:
+        return cleaned
+    return normalize_priority(cleaned)
 
 
 def _require_task(scan: ScanResult, raw_id: str) -> TaskRecord:
@@ -66,7 +92,15 @@ def _filter_tags(task: TaskRecord, req_tags: list[str], any_tag: bool) -> bool:
 def _task_summary(task: TaskRecord, by_id: dict[str, TaskRecord], terminal: set[str]) -> dict[str, Any]:
     acc = task.sections.get("acceptance") or []
     acc_done = sum(1 for item in acc if isinstance(item, dict) and item.get("done"))
-    return {
+    children_ids = list(task.relations.get("children") or [])
+    children_progress = ""
+    if children_ids:
+        done_children = sum(
+            1 for cid in children_ids
+            if cid in by_id and by_id[cid].status in terminal
+        )
+        children_progress = f"{done_children}/{len(children_ids)}"
+    summary = {
         "id": task.id,
         "kind": task.kind,
         "title": task.title,
@@ -81,6 +115,9 @@ def _task_summary(task: TaskRecord, by_id: dict[str, TaskRecord], terminal: set[
         "format": task.source_format,
         "path": str(task.source_path) if task.source_path else "",
     }
+    if children_progress:
+        summary["children_progress"] = children_progress
+    return summary
 
 
 def _toggle_acceptance(items: list[dict[str, Any]], targets: list[str], done: bool) -> None:
@@ -152,12 +189,16 @@ def list_tasks(
     area: str = "",
     kind: str = "",
     priority: str = "",
+    horizon: str = "",
+    blocked: bool | None = None,
     tag: str = "",
     tags: list[str] | None = None,
     any_tag: bool = False,
     query: str = "",
     created_after: str = "",
+    created_before: str = "",
     updated_after: str = "",
+    updated_before: str = "",
     include_terminal: bool = False,
     limit: int = 100,
 ) -> dict[str, Any]:
@@ -165,7 +206,7 @@ def list_tasks(
     ctx = resolve_project(project)
     scan = load_tasks(ctx)
     by_id = scan.by_id()
-    terminal = set(ctx.config.get("terminal_statuses") or ["done", "cancelled", "superseded", "invalidated"])
+    terminal = _terminal_statuses(ctx)
 
     tags_cfg = ctx.config.get("tags") or {}
     combined_tags = list(tags or [])
@@ -177,28 +218,45 @@ def list_tasks(
         aliases=dict(tags_cfg.get("aliases") or {}),
     )
     q_low = query.strip().lower()
-    st_filter = normalize_status(status) if status.strip() else ""
-    area_filter = area.strip().lower()
-    kind_filter = kind.strip().lower()
-    prio_filter = priority.strip().lower()
-    created_bound = created_after.strip()[:10]
-    updated_bound = updated_after.strip()[:10]
+    st_filters = {normalize_status(p) for p in status.split(",") if p.strip()} if status.strip() else set()
+    area_filters = {p.strip().lower() for p in area.split(",") if p.strip()} if area.strip() else set()
+    kind_filters = {p.strip().lower() for p in kind.split(",") if p.strip()} if kind.strip() else set()
+    prio_filters = {_resolve_priority(p, ctx) for p in priority.split(",") if p.strip()} if priority.strip() else set()
+    horizon_filters = {p.strip().lower() for p in horizon.split(",") if p.strip()} if horizon.strip() else set()
+    created_after_bound = created_after.strip()[:10]
+    created_before_bound = created_before.strip()[:10]
+    updated_after_bound = updated_after.strip()[:10]
+    updated_before_bound = updated_before.strip()[:10]
 
     matched: list[TaskRecord] = []
     for task in scan.tasks:
-        if not include_terminal and not st_filter and task.status in terminal:
+        if not include_terminal and not st_filters and task.status in terminal:
             continue
-        if st_filter and task.status != st_filter:
+        if st_filters and task.status not in st_filters:
             continue
-        if area_filter and task.area != area_filter:
+        if area_filters and task.area not in area_filters:
             continue
-        if kind_filter and task.kind != kind_filter:
+        if kind_filters and task.kind not in kind_filters:
             continue
-        if prio_filter and task.priority != prio_filter:
+        if prio_filters and task.priority not in prio_filters:
             continue
-        if created_bound and (not task.created or task.created[:10] < created_bound):
+        if horizon_filters:
+            t_hor = (task.horizon or "").strip().lower() or "unscheduled"
+            if t_hor not in horizon_filters:
+                continue
+        if blocked is not None:
+            has_open_blockers = bool(open_blockers_for(task, by_id, terminal))
+            if blocked and not has_open_blockers:
+                continue
+            if not blocked and has_open_blockers:
+                continue
+        if created_after_bound and (not task.created or task.created[:10] < created_after_bound):
             continue
-        if updated_bound and (not task.updated or task.updated[:10] < updated_bound):
+        if created_before_bound and (not task.created or task.created[:10] > created_before_bound):
+            continue
+        if updated_after_bound and (not task.updated or task.updated[:10] < updated_after_bound):
+            continue
+        if updated_before_bound and (not task.updated or task.updated[:10] > updated_before_bound):
             continue
         if not _filter_tags(task, req_tags, any_tag):
             continue
@@ -221,14 +279,32 @@ def get_task(
     *,
     include_preview: bool = False,
 ) -> dict[str, Any]:
-    """Load full task JSON payload plus path and optional Markdown preview."""
+    """Load full task JSON payload plus path, resolved relation summaries, and optional Markdown preview."""
     ctx = resolve_project(project)
     scan = load_tasks(ctx)
+    by_id = scan.by_id()
+    terminal = _terminal_statuses(ctx)
     task = _require_task(scan, task_id)
-    out = {
+    resolved_relations: dict[str, list[dict[str, Any]]] = {}
+    for rel_key in RELATION_KEYS:
+        val = task.relations.get(rel_key)
+        ids = [val] if isinstance(val, str) and val else (list(val) if isinstance(val, list) else [])
+        if ids:
+            resolved_relations[rel_key] = [
+                {
+                    "id": tid,
+                    "title": by_id[tid].title if tid in by_id else "(missing)",
+                    "status": by_id[tid].status if tid in by_id else "missing",
+                    "priority": by_id[tid].priority if tid in by_id else "",
+                }
+                for tid in ids
+            ]
+    out: dict[str, Any] = {
         "project": ctx.config.get("project"),
         "source_format": task.source_format,
         "source_path": str(task.source_path) if task.source_path else "",
+        "open_blockers": open_blockers_for(task, by_id, terminal),
+        "resolved_relations": resolved_relations,
         "task": task.to_json_dict(),
     }
     if include_preview:
@@ -272,7 +348,7 @@ def create_task(
 
     eff_kind = (kind or defaults.get("kind") or "task").strip().lower()
     eff_status = normalize_status(status or defaults.get("status") or "todo")
-    eff_prio = (priority or defaults.get("priority") or "medium").strip().lower()
+    eff_prio = _resolve_priority(priority or defaults.get("priority") or "medium", ctx)
     eff_area = area.strip().lower()
     norm_tags = normalize_tags(
         tags,
@@ -405,6 +481,7 @@ def update_task(
     custom_sections: dict[str, str] | None = None,
     evidence: list[str] | None = None,
     add_evidence: list[str] | None = None,
+    links: dict[str, Any] | None = None,
     wiki: list[str] | str | None = None,
     extra: dict[str, Any] | None = None,
     allow_stubs: bool = False,
@@ -420,7 +497,7 @@ def update_task(
     if title is not None:
         task.title = title.strip()
     if priority is not None:
-        task.priority = priority.strip().lower()
+        task.priority = _resolve_priority(priority, ctx)
     if area is not None:
         task.area = area.strip().lower()
     if horizon is not None:
@@ -460,8 +537,15 @@ def update_task(
     if add_evidence:
         task.evidence = list(dict.fromkeys(task.evidence + [str(item).strip() for item in add_evidence if str(item).strip()]))
 
+    if links is not None:
+        merged_links = dict(task.links)
+        norm_links = normalize_links(links)
+        for lkey, lval in norm_links.items():
+            if lkey in links:
+                merged_links[lkey] = lval
+        task.links = normalize_links(merged_links)
     if wiki is not None:
-        task.links["wiki"] = [wiki] if isinstance(wiki, str) and wiki.strip() else list(wiki)
+        task.links["wiki"] = [wiki.strip()] if isinstance(wiki, str) and wiki.strip() else [str(w).strip() for w in wiki if str(w).strip()]
     if extra:
         task.extra.update(extra)
 
@@ -480,7 +564,13 @@ def update_task(
     }
 
 
-def move_task(task_id: str, status: str, project: str | Path | None = None) -> dict[str, Any]:
+def move_task(
+    task_id: str,
+    status: str,
+    project: str | Path | None = None,
+    *,
+    reason: str = "",
+) -> dict[str, Any]:
     """Change task status and relocate its JSON card accordingly."""
     ctx = resolve_project(project)
     scan = load_tasks(ctx)
@@ -493,16 +583,24 @@ def move_task(task_id: str, status: str, project: str | Path | None = None) -> d
             "errors": [f"Unknown status '{status}'. Expected one of: {', '.join(allowed_statuses)}"],
         }
 
+    terminal = _terminal_statuses(ctx)
     old_status = task.status
     task.status = target_status
     task.updated = today_iso()
+    # Reopening a superseded/invalidated/cancelled task clears stale invalidation metadata
+    # while preserving the full audit trail in task.history.
+    if old_status in {"superseded", "invalidated", "cancelled"} and target_status not in terminal:
+        task.invalidation = None
     validation = validate_task(task, ctx, strict=(target_status == "done"), allow_stubs=False)
     if validation["errors"]:
         return {"moved": False, "errors": validation["errors"], "warnings": validation["warnings"]}
 
     track_history = bool((ctx.config.get("rules") or {}).get("track_status_history", True))
     if track_history and old_status != target_status:
-        task.history.append({"from": old_status, "to": target_status, "at": now_utc_iso()})
+        entry: dict[str, Any] = {"from": old_status, "to": target_status, "at": now_utc_iso()}
+        if reason.strip():
+            entry["reason"] = reason.strip()
+        task.history.append(entry)
 
     written = save_task(ctx, task, relocate=True)
     return {
@@ -522,13 +620,47 @@ def link_tasks(
     project: str | Path | None = None,
     *,
     remove: bool = False,
+    strict: bool = False,
 ) -> dict[str, Any]:
     """Create or remove a canonical relationship link (plus its inverse) across tasks."""
     ctx = resolve_project(project)
     scan = load_tasks(ctx)
+    by_id = scan.by_id()
+    terminal = _terminal_statuses(ctx)
     source = _require_task(scan, source_id)
     target = _require_task(scan, target_id)
-    changed = link_tasks_in_memory(source, relation, target, remove=remove)
+    for rec in (source, target):
+        if rec.source_format != "json":
+            raise ValueError(
+                f"Task '{rec.id}' is a legacy Markdown file; run import_markdown before mutating relations"
+            )
+
+    pre_diag = analyze_graph(scan.tasks, terminal_statuses=terminal)
+    pre_cycles = {
+        tuple(c)
+        for c in (
+            pre_diag["dependency_cycles"]
+            + pre_diag["hierarchy_cycles"]
+            + pre_diag["supersession_cycles"]
+        )
+    }
+
+    changed = link_tasks_in_memory(source, relation, target, remove=remove, by_id=by_id)
+
+    post_diag = analyze_graph(scan.tasks, terminal_statuses=terminal)
+    new_cycle_msgs: list[str] = []
+    for label, cycles in (
+        ("dependency cycle", post_diag["dependency_cycles"]),
+        ("hierarchy cycle", post_diag["hierarchy_cycles"]),
+        ("supersession cycle", post_diag["supersession_cycles"]),
+    ):
+        for cyc in cycles:
+            if tuple(cyc) not in pre_cycles:
+                new_cycle_msgs.append(f"{label} introduced: {' -> '.join(cyc)}")
+
+    if strict and new_cycle_msgs:
+        raise ValueError("; ".join(new_cycle_msgs))
+
     for rec in changed:
         save_task(ctx, rec, relocate=False)
     return {
@@ -537,6 +669,7 @@ def link_tasks(
         "relation": relation,
         "target": target.id,
         "removed": remove,
+        "warnings": new_cycle_msgs,
     }
 
 
@@ -553,12 +686,13 @@ def invalidate_task(
     ctx = resolve_project(project)
     scan = load_tasks(ctx)
     target = _require_task(scan, target_id)
+    old_status = target.status
     by_canonical = ""
     if replaced_by.strip():
         by_canonical = _require_task(scan, replaced_by).id
 
     allowed_statuses = {str(s).strip() for s in (ctx.config.get("statuses") or []) if str(s).strip()} or None
-    terminal_statuses = {str(s).strip() for s in (ctx.config.get("terminal_statuses") or []) if str(s).strip()} or None
+    terminal_statuses = _terminal_statuses(ctx)
     result = apply_invalidation(
         scan.tasks,
         target.id,
@@ -569,6 +703,13 @@ def invalidate_task(
         allowed_statuses=allowed_statuses,
         terminal_statuses=terminal_statuses,
     )
+    track_history = bool((ctx.config.get("rules") or {}).get("track_status_history", True))
+    if track_history and old_status != target.status:
+        hist_entry: dict[str, Any] = {"from": old_status, "to": target.status, "at": now_utc_iso()}
+        if reason.strip():
+            hist_entry["reason"] = reason.strip()
+        target.history.append(hist_entry)
+
     saved_paths: list[str] = []
     for rec in result["modified_records"]:
         saved_paths.append(str(save_task(ctx, rec, relocate=True)))
@@ -590,6 +731,7 @@ def find_similar_tasks(
     project: str | Path | None = None,
     *,
     include_code: bool = True,
+    include_terminal: bool = True,
     use_semantic: bool | None = None,
     explain: bool = False,
     limit: int = 8,
@@ -612,6 +754,7 @@ def find_similar_tasks(
             query_files=task.sections.get("files") or [],
             exclude_id=task.id,
             include_code=include_code,
+            include_terminal=include_terminal,
             use_semantic=use_semantic,
             limit=limit,
         )
@@ -623,6 +766,7 @@ def find_similar_tasks(
             query_title=query_or_id,
             query_body=query_or_id,
             include_code=include_code,
+            include_terminal=include_terminal,
             use_semantic=use_semantic,
             limit=limit,
         )
@@ -646,13 +790,26 @@ def next_tasks(
     *,
     area: str = "",
     tag: str = "",
+    horizon: str = "",
+    kind: str = "",
     limit: int = 10,
 ) -> dict[str, Any]:
     """Recommend top ready/unblocked tasks ranked by DAG unblock leverage and priority."""
     ctx = resolve_project(project)
     scan = load_tasks(ctx)
-    terminal = set(ctx.config.get("terminal_statuses") or ["done", "cancelled", "superseded"])
-    items = recommend_next(scan.tasks, area=area, tag=tag, limit=limit, terminal_statuses=terminal)
+    terminal = _terminal_statuses(ctx)
+    tags_cfg = ctx.config.get("tags") or {}
+    items = recommend_next(
+        scan.tasks,
+        area=area,
+        tag=tag,
+        horizon=horizon,
+        kind=kind,
+        tag_mode=str(tags_cfg.get("normalize") or "lowercase_kebab"),
+        tag_aliases=dict(tags_cfg.get("aliases") or {}),
+        limit=limit,
+        terminal_statuses=terminal,
+    )
     return {"project": ctx.config.get("project"), "count": len(items), "next": items}
 
 
@@ -660,7 +817,7 @@ def get_roadmap(project: str | Path | None = None, *, out_path: str | Path | Non
     """Build structured horizon/blocked roadmap, optionally exporting Markdown."""
     ctx = resolve_project(project)
     scan = load_tasks(ctx)
-    terminal = set(ctx.config.get("terminal_statuses") or ["done", "cancelled", "superseded"])
+    terminal = _terminal_statuses(ctx)
     roadmap = build_roadmap(scan.tasks, terminal_statuses=terminal)
     if out_path:
         dest = Path(out_path).expanduser().resolve()
@@ -674,11 +831,18 @@ def get_roadmap(project: str | Path | None = None, *, out_path: str | Path | Non
     return roadmap
 
 
-def get_graph(project: str | Path | None = None, *, repair_inverse: bool = False) -> dict[str, Any]:
-    """Analyze the project task graph and optionally repair asymmetric JSON edges."""
+def get_graph(
+    project: str | Path | None = None,
+    *,
+    repair_inverse: bool = False,
+    focus_id: str = "",
+    depth: int = 3,
+    include_mermaid: bool = False,
+) -> dict[str, Any]:
+    """Analyze the project task graph, critical path, optional focus subgraph, and Mermaid export."""
     ctx = resolve_project(project)
     scan = load_tasks(ctx)
-    terminal = set(ctx.config.get("terminal_statuses") or ["done", "cancelled", "superseded"])
+    terminal = _terminal_statuses(ctx)
     repaired = 0
     if repair_inverse:
         by_id = scan.by_id()
@@ -687,24 +851,41 @@ def get_graph(project: str | Path | None = None, *, repair_inverse: bool = False
             src = by_id.get(asym["source"])
             dst = by_id.get(asym["target"])
             if src and dst and src.source_format == "json" and dst.source_format == "json":
-                changed = link_tasks_in_memory(src, asym["relation"], dst, remove=False)
+                changed = link_tasks_in_memory(src, asym["relation"], dst, remove=False, by_id=by_id)
                 for rec in changed:
                     save_task(ctx, rec, relocate=False)
                 repaired += len(changed)
 
     final_diag = analyze_graph(scan.tasks, terminal_statuses=terminal)
-    return {
+    cp_info = critical_path_and_bottlenecks(scan.tasks, terminal_statuses=terminal)
+    out: dict[str, Any] = {
         "project": ctx.config.get("project"),
         "node_count": final_diag["node_count"],
         "edge_count": final_diag["edge_count"],
         "dependency_cycles": final_diag["dependency_cycles"],
+        "hierarchy_cycles": final_diag["hierarchy_cycles"],
         "supersession_cycles": final_diag["supersession_cycles"],
         "broken_refs": final_diag["broken_refs"],
         "self_refs": final_diag["self_refs"],
         "asymmetric_links": final_diag["asymmetric_links"],
         "stale_invalidated_refs": final_diag["stale_invalidated_refs"],
+        "critical_path": cp_info["critical_path"],
+        "top_bottlenecks": cp_info["top_bottlenecks"],
         "repaired_records": repaired,
     }
+    node_filter: set[str] | None = None
+    if focus_id.strip():
+        sub = task_subgraph(scan.tasks, focus_id.strip(), depth=depth, terminal_statuses=terminal)
+        out["subgraph"] = sub
+        node_filter = set(sub["node_ids"])
+    if include_mermaid:
+        out["mermaid"] = render_graph_mermaid(
+            scan.tasks,
+            edges=final_diag["edges"],
+            terminal_statuses=terminal,
+            node_filter=node_filter,
+        )
+    return out
 
 
 def list_tags(project: str | Path | None = None) -> dict[str, Any]:
@@ -778,6 +959,172 @@ def retag_tasks(
     }
 
 
+def relocate_tasks(
+    project: str | Path | None = None,
+    *,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Relocate misplaced or stale-slug JSON task files to their canonical layout paths."""
+    ctx = resolve_project(project)
+    scan = load_tasks(ctx)
+    moves: list[dict[str, str]] = []
+    written_paths: list[Path] = []
+    removed_paths: list[Path] = []
+    for task in scan.tasks:
+        if task.source_format != "json" or task.source_path is None:
+            continue
+        current = task.source_path.resolve()
+        expected = target_path_for_task(task, ctx, ext=".json").resolve()
+        if current == expected:
+            continue
+        moves.append({"id": task.id, "from": str(current), "to": str(expected)})
+        if not dry_run:
+            old_path = task.source_path
+            dest = save_task(ctx, task, relocate=True, sync_codesearch=False)
+            written_paths.append(dest)
+            if old_path is not None and old_path.resolve() != dest.resolve():
+                removed_paths.append(old_path)
+    if not dry_run and (written_paths or removed_paths):
+        upsert_task_in_codesearch(ctx, written_paths, removed_paths=removed_paths)
+    return {
+        "project": ctx.config.get("project"),
+        "dry_run": dry_run,
+        "moved_count": len(moves),
+        "moves": moves,
+    }
+
+
+def batch_update_tasks(
+    task_ids: list[str],
+    project: str | Path | None = None,
+    *,
+    status: str | None = None,
+    priority: str | None = None,
+    area: str | None = None,
+    horizon: str | None = None,
+    add_tags: list[str] | str | None = None,
+    remove_tags: list[str] | str | None = None,
+    check_all_acceptance: bool = False,
+    add_evidence: list[str] | None = None,
+    reason: str = "",
+    atomic: bool = True,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Apply uniform updates/status moves across multiple JSON tasks in one scan and batched codesearch sync."""
+    ctx = resolve_project(project)
+    scan = load_tasks(ctx)
+    terminal = _terminal_statuses(ctx)
+    allowed_statuses = list(ctx.config.get("statuses") or [])
+    tags_cfg = ctx.config.get("tags") or {}
+    norm_mode = str(tags_cfg.get("normalize") or "lowercase_kebab")
+    aliases = dict(tags_cfg.get("aliases") or {})
+    track_history = bool((ctx.config.get("rules") or {}).get("track_status_history", True))
+
+    target_status = normalize_status(status) if (status is not None and status.strip()) else None
+    if target_status is not None and allowed_statuses and target_status not in allowed_statuses:
+        return {
+            "ok": False,
+            "updated_count": 0,
+            "updated_ids": [],
+            "errors": [f"Unknown status '{status}'. Expected one of: {', '.join(allowed_statuses)}"],
+        }
+
+    records: list[TaskRecord] = []
+    errors: list[str] = []
+    seen_ids: set[str] = set()
+    for raw_id in task_ids:
+        try:
+            rec = _require_task(scan, raw_id)
+        except KeyError as exc:
+            errors.append(str(exc))
+            continue
+        if rec.id in seen_ids:
+            continue
+        if rec.source_format != "json":
+            errors.append(f"{rec.id}: legacy Markdown task cannot be batch-updated before import_markdown")
+            continue
+        seen_ids.add(rec.id)
+        records.append(rec)
+
+    if errors and atomic:
+        return {"ok": False, "dry_run": dry_run, "updated_count": 0, "updated_ids": [], "errors": errors}
+
+    compiled = compile_validator(ctx)
+    prepared: list[tuple[TaskRecord, str, str]] = []
+    warnings: list[str] = []
+    norm_add = normalize_tags(add_tags, mode=norm_mode, aliases=aliases) if add_tags is not None else []
+    norm_rm = set(normalize_tags(remove_tags, mode=norm_mode, aliases=aliases)) if remove_tags is not None else set()
+    norm_ev = [str(item).strip() for item in (add_evidence or []) if str(item).strip()]
+
+    for rec in records:
+        old_status = rec.status
+        if priority is not None and priority.strip():
+            rec.priority = _resolve_priority(priority, ctx)
+        if area is not None:
+            rec.area = area.strip().lower()
+        if horizon is not None:
+            rec.horizon = horizon.strip().lower()
+        if norm_add:
+            rec.tags = list(dict.fromkeys(rec.tags + norm_add))
+        if norm_rm:
+            rec.tags = [t for t in rec.tags if t not in norm_rm]
+        if check_all_acceptance:
+            _toggle_acceptance(rec.sections["acceptance"], ["all"], True)
+        if norm_ev:
+            rec.evidence = list(dict.fromkeys(rec.evidence + norm_ev))
+        if target_status is not None:
+            rec.status = target_status
+            if old_status in {"superseded", "invalidated", "cancelled"} and target_status not in terminal:
+                rec.invalidation = None
+        rec.updated = today_iso()
+
+        val = validate_task(rec, ctx, strict=(rec.status == "done"), allow_stubs=False, validator=compiled)
+        if val["errors"]:
+            errors.extend(val["errors"])
+            if atomic:
+                return {
+                    "ok": False,
+                    "dry_run": dry_run,
+                    "updated_count": 0,
+                    "updated_ids": [],
+                    "errors": errors,
+                    "warnings": warnings + val["warnings"],
+                }
+            continue
+        warnings.extend(val["warnings"])
+        prepared.append((rec, old_status, rec.status))
+
+    written_paths: list[Path] = []
+    removed_paths: list[Path] = []
+    updated_ids: list[str] = []
+    for rec, old_status, new_status in prepared:
+        updated_ids.append(rec.id)
+        if not dry_run:
+            if track_history and old_status != new_status:
+                entry: dict[str, Any] = {"from": old_status, "to": new_status, "at": now_utc_iso()}
+                if reason.strip():
+                    entry["reason"] = reason.strip()
+                rec.history.append(entry)
+            old_path = rec.source_path
+            dest = save_task(ctx, rec, relocate=True, sync_codesearch=False)
+            written_paths.append(dest)
+            if old_path is not None and old_path.resolve() != dest.resolve():
+                removed_paths.append(old_path)
+
+    if not dry_run and (written_paths or removed_paths):
+        upsert_task_in_codesearch(ctx, written_paths, removed_paths=removed_paths)
+
+    return {
+        "ok": len(errors) == 0,
+        "project": ctx.config.get("project"),
+        "dry_run": dry_run,
+        "updated_count": len(updated_ids),
+        "updated_ids": updated_ids,
+        "errors": errors,
+        "warnings": warnings,
+    }
+
+
 def validate_project(
     project: str | Path | None = None,
     *,
@@ -787,11 +1134,12 @@ def validate_project(
     """Validate every task in a project against its template JSON Schema, graph, and rules."""
     ctx = resolve_project(project)
     scan = load_tasks(ctx)
-    terminal = set(ctx.config.get("terminal_statuses") or ["done", "cancelled", "superseded"])
+    terminal = _terminal_statuses(ctx)
     baseline_ids = load_baseline_ids(ctx)
 
-    errors: list[str] = list(scan.duplicate_ids)
-    warnings: list[str] = list(scan.folder_anomalies)
+    cfg_check = validate_project_config(ctx)
+    errors: list[str] = list(cfg_check["errors"]) + list(scan.duplicate_ids)
+    warnings: list[str] = list(cfg_check["warnings"]) + list(scan.folder_anomalies)
     compiled = compile_validator(ctx)
     for task in scan.tasks:
         res = validate_task(
@@ -819,6 +1167,8 @@ def validate_project(
             errors.append(f"{sref['task']}: self-reference in {sref['relation']}")
         for cycle in graph_diag["dependency_cycles"]:
             errors.append("dependency cycle: " + " -> ".join(cycle))
+        for cycle in graph_diag["hierarchy_cycles"]:
+            errors.append("hierarchy cycle: " + " -> ".join(cycle))
         for cycle in graph_diag["supersession_cycles"]:
             errors.append("supersession cycle: " + " -> ".join(cycle))
 

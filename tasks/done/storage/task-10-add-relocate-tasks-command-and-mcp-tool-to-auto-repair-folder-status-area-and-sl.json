@@ -1,0 +1,84 @@
+{
+  "schema_version": 1,
+  "id": "task-10",
+  "kind": "task",
+  "number": 10,
+  "title": "Add relocate_tasks command and MCP tool to auto-repair folder, status, area, and slug path drift",
+  "status": "done",
+  "priority": "medium",
+  "area": "storage",
+  "tags": [
+    "storage",
+    "layout",
+    "cli",
+    "mcp"
+  ],
+  "created": "2026-11-24",
+  "updated": "2026-11-25",
+  "horizon": "now",
+  "effort": "",
+  "goal": "",
+  "relations": {
+    "blocks": [],
+    "blocked_by": [],
+    "depends_on": [],
+    "related": [],
+    "parent": null,
+    "children": [],
+    "supersedes": [],
+    "superseded_by": [],
+    "invalidates": [],
+    "invalidated_by": []
+  },
+  "sections": {
+    "what": "Add relocate_tasks (service, CLI `taskweave relocate`, and MCP `relocate_tasks`) with `--dry-run` to move misplaced or renamed JSON task files to their canonical layout paths and sync codesearch.",
+    "why": "Manual JSON edits or layout config changes produce folder_anomalies warnings with no automated command to normalize task file locations and slugs.",
+    "how": "Add service.relocate_tasks(project, dry_run=False) comparing source_path to target_path_for_task, moving mismatched files, pruning empty parent dirs, and batch-upserting in codesearch; wire CLI relocate and MCP relocate_tasks.",
+    "verify": "C:\\ProgramData\\miniconda3\\python.exe -m pytest F:\\AI\\taskweave\\tests\\test_store_and_json.py -q",
+    "acceptance": [
+      {
+        "text": "service.relocate_tasks scans JSON tasks, moves any misplaced or stale-slug files to target_path_for_task(task, ctx), prunes empty directories, and updates .codesearch paths",
+        "done": true
+      },
+      {
+        "text": "Supports dry_run=True previewing planned moves without touching disk",
+        "done": true
+      },
+      {
+        "text": "Exposed via CLI taskweave relocate [--dry-run] [--json] and MCP relocate_tasks tool",
+        "done": true
+      },
+      {
+        "text": "Unit tests verify relocating manually misplaced status/area/slug files clears all folder_anomalies",
+        "done": true
+      }
+    ],
+    "files": [
+      "src/taskweave/store.py",
+      "src/taskweave/service.py",
+      "src/taskweave/cli.py",
+      "src/taskweave/mcp_server.py",
+      "tests/test_store_and_json.py"
+    ],
+    "custom": {}
+  },
+  "links": {
+    "wiki": [],
+    "docs": [],
+    "commits": [],
+    "urls": []
+  },
+  "evidence": [
+    "pytest F:\\AI\\taskweave\\tests: 26 passed"
+  ],
+  "invalidation": null,
+  "extra": {},
+  "history": [
+    {
+      "from": "todo",
+      "to": "done",
+      "at": "2026-11-25T10:26:16Z",
+      "reason": "Implemented and verified"
+    }
+  ]
+}

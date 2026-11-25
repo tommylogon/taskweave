@@ -122,3 +122,64 @@ def test_invalidated_mode_and_parent_children_retargeting(tmp_path):
     assert "task-2" not in t1["relations"]["children"]
     assert "task-1" in t4["relations"]["invalidates"]
     assert "task-4" in t1["relations"]["invalidated_by"]
+
+
+
+def test_depends_on_inverse_hierarchy_cycles_audit_history_and_critical_path(tmp_path):
+    """Verify depends_on inverse sync, reparenting cleanup, hierarchy cycles, strict link guard, audit history, and critical path/Mermaid."""
+    proj = tmp_path / "graph_proj"
+    proj.mkdir()
+    service.init_project(proj, preset="core")
+
+    t1 = service.create_task("Foundation API", proj, priority="high", horizon="now", what="Core layer", acceptance=["Done"])["id"]
+    t2 = service.create_task("Middle Worker", proj, priority="medium", horizon="now", what="Worker layer", acceptance=["Done"])["id"]
+    t3 = service.create_task("Top UI", proj, priority="low", horizon="next", what="UI layer", acceptance=["Done"])["id"]
+    t4 = service.create_task("Replacement API", proj, priority="high", horizon="now", what="V2 API", acceptance=["Done"])["id"]
+
+    # depends_on syncs inverse blocks without asymmetry
+    service.link_tasks(t2, "depends_on", t1, proj)
+    service.link_tasks(t3, "depends_on", t2, proj)
+    g = service.get_graph(proj, focus_id=t2, include_mermaid=True)
+    assert g["asymmetric_links"] == []
+    assert g["critical_path"] == [t1, t2, t3]
+    assert g["top_bottlenecks"][0]["id"] == t1
+    assert [u["id"] for u in g["subgraph"]["upstream_blockers"]] == [t1]
+    assert [d["id"] for d in g["subgraph"]["downstream_dependents"]] == [t3]
+    assert "flowchart LR" in g["mermaid"]
+
+    # strict=True rejects cycle before saving
+    try:
+        service.link_tasks(t1, "depends_on", t3, proj, strict=True)
+        assert False, "expected strict=True to reject cycle"
+    except ValueError as exc:
+        assert "cycle" in str(exc).lower()
+
+    # Reparenting cleans up old parent's children list
+    service.link_tasks(t3, "parent", t1, proj)
+    service.link_tasks(t3, "parent", t2, proj)
+    assert t3 not in service.get_task(t1, proj)["task"]["relations"]["children"]
+    assert t3 in service.get_task(t2, proj)["task"]["relations"]["children"]
+    assert service.get_graph(proj)["asymmetric_links"] == []
+
+    # Hierarchy cycle detection
+    service.link_tasks(t2, "parent", t3, proj)
+    val = service.validate_project(proj)
+    assert not val["ok"]
+    assert any("hierarchy cycle" in e for e in val["errors"])
+    service.link_tasks(t2, "parent", t3, proj, remove=True)
+
+    # invalidate_task records history, retargets depends_on/blocks cleanly, and reopening clears stale invalidation
+    inv = service.invalidate_task(t1, proj, replaced_by=t4, reason="Superseded by V2", mode="invalidated", retarget_dependents=True)
+    assert inv["status"] == "invalidated"
+    t1_after = service.get_task(t1, proj)["task"]
+    assert t1_after["relations"]["blocks"] == []
+    assert t2 in service.get_task(t4, proj)["task"]["relations"]["blocks"]
+    assert t1_after["history"] and t1_after["history"][-1]["to"] == "invalidated"
+    assert t1_after["history"][-1]["reason"] == "Superseded by V2"
+
+    # Reopening clears invalidation metadata and records reason
+    mv = service.move_task(t1, "todo", proj, reason="Revived for compatibility")
+    assert mv["moved"] is True
+    t1_reopened = service.get_task(t1, proj)["task"]
+    assert t1_reopened["invalidation"] is None
+    assert t1_reopened["history"][-1]["reason"] == "Revived for compatibility"

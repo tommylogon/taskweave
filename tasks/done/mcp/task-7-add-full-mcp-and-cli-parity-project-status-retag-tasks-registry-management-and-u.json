@@ -1,0 +1,82 @@
+{
+  "schema_version": 1,
+  "id": "task-7",
+  "kind": "task",
+  "number": 7,
+  "title": "Add full MCP and CLI parity (project_status, retag_tasks, registry management, and update_task links/custom_sections)",
+  "status": "done",
+  "priority": "high",
+  "area": "mcp",
+  "tags": [
+    "mcp",
+    "cli",
+    "parity"
+  ],
+  "created": "2026-11-24",
+  "updated": "2026-11-25",
+  "horizon": "now",
+  "effort": "",
+  "goal": "",
+  "relations": {
+    "blocks": [],
+    "blocked_by": [],
+    "depends_on": [],
+    "related": [],
+    "parent": null,
+    "children": [],
+    "supersedes": [],
+    "superseded_by": [],
+    "invalidates": [],
+    "invalidated_by": []
+  },
+  "sections": {
+    "what": "Expose project_status, retag_tasks, remove_project, and set_default_project over MCP, add links/wiki/custom_sections/extra/evidence support to update_task (MCP & CLI set), and add explain/out_path to MCP similarity & roadmap tools.",
+    "why": "Agents using MCP cannot view quick project status summaries, batch-retag, manage default/removed projects, or populate required wiki/browser_ui fields on existing tasks.",
+    "how": "Add links merging in service.update_task; expose wiki/links/custom_sections/extra/evidence on MCP update_task and CLI set; add project_status, retag_tasks, remove_project, and set_default_project to mcp_server.py.",
+    "verify": "C:\\ProgramData\\miniconda3\\python.exe -m pytest F:\\AI\\taskweave\\tests\\test_cli_and_mcp.py -q",
+    "acceptance": [
+      {
+        "text": "MCP server exposes project_status, retag_tasks, remove_project, and set_default_project tools with parameter docs",
+        "done": true
+      },
+      {
+        "text": "service.update_task, MCP update_task, and CLI set support updating links, wiki, custom_sections, extra, and evidence replacement",
+        "done": true
+      },
+      {
+        "text": "MCP find_similar_tasks exposes explain and include_terminal parameters, and MCP get_roadmap exposes out_path",
+        "done": true
+      },
+      {
+        "text": "End-to-end FastMCP client tests cover the new tools and update_task fields (including virtualworld wiki/browser_ui updates)",
+        "done": true
+      }
+    ],
+    "files": [
+      "src/taskweave/service.py",
+      "src/taskweave/mcp_server.py",
+      "src/taskweave/cli.py",
+      "tests/test_cli_and_mcp.py"
+    ],
+    "custom": {}
+  },
+  "links": {
+    "wiki": [],
+    "docs": [],
+    "commits": [],
+    "urls": []
+  },
+  "evidence": [
+    "pytest F:\\AI\\taskweave\\tests: 26 passed"
+  ],
+  "invalidation": null,
+  "extra": {},
+  "history": [
+    {
+      "from": "todo",
+      "to": "done",
+      "at": "2026-11-25T10:26:16Z",
+      "reason": "Implemented and verified"
+    }
+  ]
+}

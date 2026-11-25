@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import math
 import re
+import threading
 import urllib.error
 import urllib.request
 from collections import Counter
@@ -11,6 +12,40 @@ from typing import Any
 
 from .config import ProjectContext
 from .models import DEFAULT_TERMINAL_STATUSES, TaskRecord, parse_task_id
+
+_SEARCHER_VEC_CACHE: dict[str, tuple[dict[Any, Any], threading.RLock]] = {}
+_SEARCHER_VEC_CACHE_LOCK = threading.Lock()
+
+
+def _vec_cache_for(db_path: Path) -> tuple[dict[Any, Any], threading.RLock]:
+    key = str(db_path.resolve())
+    with _SEARCHER_VEC_CACHE_LOCK:
+        entry = _SEARCHER_VEC_CACHE.get(key)
+        if entry is None:
+            entry = ({}, threading.RLock())
+            _SEARCHER_VEC_CACHE[key] = entry
+        return entry
+
+
+def _build_focused_codesearch_query(
+    query_title: str,
+    query_body: str,
+    idf: dict[str, float] | None = None,
+    max_terms: int = 8,
+) -> tuple[str, list[str]]:
+    """Return a concise semantic query plus up to *max_terms* high-IDF keyword terms.
+
+    Avoids sending a 60-word match_all=False OR query across 500k+ FTS5 rows.
+    """
+    title_clean = " ".join((query_title or "").split())
+    sem_query = title_clean if title_clean else " ".join((query_body or "").split())[:180]
+    toks = tokenize(query_title) | tokenize(query_body)
+    if idf:
+        ranked = sorted(toks, key=lambda t: (-idf.get(t, 1.5), -len(t), t))
+    else:
+        ranked = sorted(toks, key=lambda t: (-len(t), t))
+    top_terms = ranked[:max_terms]
+    return sem_query[:200], top_terms
 
 TOKEN_RE = re.compile(r"[A-Za-z0-9]{2,}")
 STOPWORDS = {
@@ -119,6 +154,7 @@ def _query_codesearch(
     *,
     limit: int = 8,
     use_semantic: bool | None = None,
+    should_terms: list[str] | None = None,
 ) -> dict[str, Any]:
     """Query <project_root>/.codesearch/codesearch.db when available; degrade cleanly offline."""
     db_path = ctx.project_root / ".codesearch" / "codesearch.db"
@@ -137,17 +173,39 @@ def _query_codesearch(
         tasks_rel = ""
 
     cs_cfg = ctx.config.get("codesearch") or {}
+    vec_cache, vec_lock = _vec_cache_for(db_path)
     conn = None
     try:
         conn = cs_db.connect(db_path)
-        searcher = Searcher(conn)
+        searcher = Searcher(
+            conn,
+            repo_root=ctx.project_root,
+            vector_cache=vec_cache,
+            vector_lock=vec_lock,
+        )
         semantic_ok, probe_note = _should_use_semantic(conn, cs_config, cs_cfg, use_semantic)
+        kw_terms = [t for t in (should_terms or []) if t][:8]
+        effective_query = "" if kw_terms else query_text
+        search_kwargs: dict[str, Any] = {
+            "limit": limit,
+            "semantic": semantic_ok,
+            "match_all": False,
+        }
+        if kw_terms:
+            search_kwargs["should_terms"] = kw_terms
+
         task_hits = (
-            searcher.search(query_text, limit=limit, path_prefix=tasks_rel, match_all=False, semantic=semantic_ok)
+            searcher.search(effective_query, path_prefix=tasks_rel, **search_kwargs)
             if tasks_rel
             else []
         )
-        code_hits = searcher.search(query_text, limit=limit, match_all=False, semantic=semantic_ok)
+        not_paths = [p for p in (tasks_rel, "data/") if p]
+        code_hits = searcher.search(
+            effective_query,
+            not_path=not_paths,
+            kinds=("function", "method", "class", "block", "file"),
+            **search_kwargs,
+        )
         vec_err = searcher.last_vector_error
         if not semantic_ok:
             mode = "keyword"
@@ -253,8 +311,9 @@ def upsert_task_in_codesearch(
             cs_indexer._insert_file(conn, entry, parsed.pop(rel))
             upserted += 1
 
-        if upserted or removed:
-            cs_indexer.resolve(conn)
+        # Skip full-repo cs_indexer.resolve(conn) on single-task JSON upserts:
+        # _insert_file already updates files, nodes, and nodes_fts in O(1), whereas
+        # resolve(conn) rescans all edges across 500k+ nodes and can stall MCP calls.
         conn.commit()
         return {"updated": True, "upserted": upserted, "removed": removed}
     except Exception as exc:
@@ -275,18 +334,25 @@ def find_similar(
     query_files: list[str] | None = None,
     exclude_id: str = "",
     include_code: bool = True,
+    include_terminal: bool = True,
     use_semantic: bool | None = None,
     limit: int = 8,
 ) -> dict[str, Any]:
     """Find similar or duplicate tasks using lexical/field scoring plus codesearch when present."""
+    from .models import DEFAULT_TERMINAL_STATUSES, normalize_tags
+
     cs_cfg = ctx.config.get("codesearch") or {}
     dedupe_thr = float(cs_cfg.get("dedupe_threshold", 0.35))
     related_thr = float(cs_cfg.get("related_threshold", 0.22))
     cs_enabled = bool(cs_cfg.get("enabled", True))
+    terminal = set(ctx.config.get("terminal_statuses") or DEFAULT_TERMINAL_STATUSES)
+    tags_cfg = ctx.config.get("tags") or {}
+    norm_mode = str(tags_cfg.get("normalize") or "lowercase_kebab")
+    tag_aliases = dict(tags_cfg.get("aliases") or {})
 
     q_title_toks = tokenize(query_title)
     q_body_toks = q_title_toks | tokenize(query_body)
-    q_tags = set(query_tags or [])
+    q_tags = set(normalize_tags(query_tags or [], mode=norm_mode, aliases=tag_aliases))
     q_files = _file_stems(query_files or [])
     q_area = (query_area or "").strip().lower()
 
@@ -294,9 +360,15 @@ def find_similar(
 
     cs_task_boost: dict[str, float] = {}
     cs_info: dict[str, Any] = {"used": False, "mode": "disabled", "note": "", "code_hits": []}
-    full_query = " ".join(part for part in (query_title, query_body) if part).strip()
-    if cs_enabled and full_query:
-        raw_cs = _query_codesearch(ctx, full_query[:400], limit=max(limit, 8), use_semantic=use_semantic)
+    sem_query, top_terms = _build_focused_codesearch_query(query_title, query_body, idf=idf, max_terms=8)
+    if cs_enabled and (sem_query or top_terms):
+        raw_cs = _query_codesearch(
+            ctx,
+            sem_query,
+            limit=max(limit, 8),
+            use_semantic=use_semantic,
+            should_terms=top_terms,
+        )
         cs_info = {
             "used": raw_cs.get("used", False),
             "mode": raw_cs.get("mode", "unavailable"),
@@ -316,6 +388,8 @@ def find_similar(
 
     for cand in tasks:
         if exclude_id and cand.id == exclude_id:
+            continue
+        if not include_terminal and cand.status in terminal:
             continue
         c_title_toks = tokenize(cand.title)
         c_body_toks = c_title_toks | tokenize(cand.searchable_text())
@@ -365,8 +439,19 @@ def find_similar(
         })
 
     scored.sort(key=lambda item: (-item["score"], item["id"]))
-    top_matches = scored[:limit]
-    has_duplicate = any(item["suggestion"] == "potential_duplicate" for item in top_matches)
+    active_dupes = [item for item in scored if item["suggestion"] == "potential_duplicate"]
+    has_duplicate = bool(active_dupes)
+    if len(scored) > limit and active_dupes:
+        top_ids = {item["id"] for item in scored[:limit]}
+        missing_dupes = [item for item in active_dupes if item["id"] not in top_ids]
+        if missing_dupes:
+            keep = max(0, limit - len(missing_dupes))
+            top_matches = scored[:keep] + missing_dupes[:limit]
+            top_matches.sort(key=lambda item: (-item["score"], item["id"]))
+        else:
+            top_matches = scored[:limit]
+    else:
+        top_matches = scored[:limit]
 
     return {
         "has_potential_duplicate": has_duplicate,

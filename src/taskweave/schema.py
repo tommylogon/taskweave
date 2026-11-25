@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+import datetime as dt
 from pathlib import Path
 import re
 from typing import Any
@@ -9,17 +10,72 @@ from typing import Any
 import jsonschema
 
 from .config import ProjectContext
-from .models import RELATION_KEYS, TaskRecord, normalize_tag, parse_task_id
+from .models import (
+    DEFAULT_PRIORITIES,
+    DEFAULT_STATUSES,
+    DEFAULT_TERMINAL_STATUSES,
+    RELATION_KEYS,
+    TaskRecord,
+    normalize_tag,
+    parse_task_id,
+)
 
 STUB_RE = re.compile(r"\b(?:TODO|TBD|FIXME)\b", re.IGNORECASE)
+ISO_DATE_PREFIX_RE = re.compile(r"^(\d{4})-(\d{2})-(\d{2})(?:$|[T\s].*)$")
+DEFAULT_HORIZONS = ("now", "next", "later")
+
+
+def _is_valid_iso_date_prefix(value: str) -> bool:
+    match = ISO_DATE_PREFIX_RE.match(value.strip())
+    if not match:
+        return False
+    try:
+        dt.date(int(match.group(1)), int(match.group(2)), int(match.group(3)))
+        return True
+    except ValueError:
+        return False
+
+
+def validate_project_config(ctx: ProjectContext) -> dict[str, list[str]]:
+    """Validate project configuration consistency (statuses, terminal_statuses, defaults)."""
+    errors: list[str] = []
+    warnings: list[str] = []
+    cfg = ctx.config
+
+    statuses = [str(s).strip() for s in (cfg.get("statuses") or DEFAULT_STATUSES) if str(s).strip()]
+    status_set = set(statuses)
+    terminal = [str(s).strip() for s in (cfg.get("terminal_statuses") or DEFAULT_TERMINAL_STATUSES) if str(s).strip()]
+    priorities = [str(p).strip() for p in (cfg.get("priorities") or DEFAULT_PRIORITIES) if str(p).strip()]
+    priority_set = set(priorities)
+
+    unknown_terminal = sorted(set(terminal) - status_set)
+    if unknown_terminal:
+        errors.append(
+            f"config: terminal_statuses {unknown_terminal} must be a subset of statuses {statuses}"
+        )
+
+    defaults = (cfg.get("fields") or {}).get("defaults") or {}
+    default_status = str(defaults.get("status") or "").strip()
+    if default_status and default_status not in status_set:
+        errors.append(
+            f"config: fields.defaults.status '{default_status}' is not in configured statuses {statuses}"
+        )
+
+    default_priority = str(defaults.get("priority") or "").strip()
+    if default_priority and default_priority not in priority_set:
+        errors.append(
+            f"config: fields.defaults.priority '{default_priority}' is not in configured priorities {priorities}"
+        )
+
+    return {"errors": errors, "warnings": warnings}
 
 
 def build_task_json_schema(ctx: ProjectContext) -> dict[str, Any]:
     """Build an effective JSON Schema for one task in the given project."""
     cfg = ctx.config
-    statuses = list(cfg.get("statuses") or ["todo", "inprogress", "review", "done", "cancelled", "superseded"])
+    statuses = list(cfg.get("statuses") or DEFAULT_STATUSES)
     kinds = list(cfg.get("kinds") or ["task", "bug", "epic", "chore"])
-    priorities = list(cfg.get("priorities") or ["critical", "high", "medium", "low"])
+    priorities = list(cfg.get("priorities") or DEFAULT_PRIORITIES)
     areas = list(cfg.get("areas") or [])
     fields_cfg = cfg.get("fields") or {}
     sections_cfg = cfg.get("sections") or {}
@@ -184,6 +240,28 @@ def load_baseline_ids(ctx: ProjectContext) -> set[str]:
     return out
 
 
+def validate_project_config(ctx: ProjectContext) -> dict[str, list[str]]:
+    """Validate project taskweave.yaml/json template consistency."""
+    errors: list[str] = []
+    warnings: list[str] = []
+    cfg = ctx.config
+    statuses = [str(s).strip() for s in (cfg.get("statuses") or []) if str(s).strip()]
+    status_set = set(statuses)
+    term_statuses = [str(s).strip() for s in (cfg.get("terminal_statuses") or []) if str(s).strip()]
+    for term in term_statuses:
+        if status_set and term not in status_set:
+            errors.append(f"config: terminal_statuses contains '{term}' which is not listed in statuses")
+    defaults = (cfg.get("fields") or {}).get("defaults") or {}
+    default_status = str(defaults.get("status") or "").strip()
+    if default_status and status_set and default_status not in status_set:
+        errors.append(f"config: fields.defaults.status '{default_status}' is not in statuses")
+    priorities = [str(p).strip() for p in (cfg.get("priorities") or []) if str(p).strip()]
+    default_priority = str(defaults.get("priority") or "").strip()
+    if default_priority and priorities and default_priority not in set(priorities):
+        warnings.append(f"config: fields.defaults.priority '{default_priority}' is not in priorities")
+    return {"errors": errors, "warnings": warnings}
+
+
 def compile_validator(ctx: ProjectContext) -> Any:
     """Build and check the compiled jsonschema validator once per project context."""
     schema = build_task_json_schema(ctx)
@@ -255,7 +333,17 @@ def validate_task(
         if tag != expected:
             warnings.append(f"{task.id}: tag '{tag}' should be normalized to '{expected}'")
 
-    terminal = set(cfg.get("terminal_statuses") or ["done", "cancelled", "superseded"])
+    for date_field, date_val in (("created", task.created), ("updated", task.updated)):
+        if date_val and date_val.strip() and not _is_valid_iso_date_prefix(date_val):
+            msg = f"{task.id}: invalid ISO date in {date_field} ('{date_val}')"
+            (warnings if (legacy_exempt or task.source_format == "markdown" and not strict) else errors).append(msg)
+
+    configured_horizons = [str(h).strip() for h in (cfg.get("horizons") or DEFAULT_HORIZONS) if str(h).strip()]
+    if task.horizon and task.horizon.strip() and task.horizon.strip() not in set(configured_horizons):
+        h_msg = f"{task.id}: unknown horizon '{task.horizon}' (expected one of: {', '.join(configured_horizons)})"
+        warnings.append(h_msg)
+
+    terminal = set(cfg.get("terminal_statuses") or DEFAULT_TERMINAL_STATUSES)
     if task.status == "done":
         acc = task.sections.get("acceptance") or []
         if rules.get("require_acceptance_for_done", False):
@@ -279,5 +367,7 @@ def validate_task(
 
     if task.status == "superseded" and not (task.invalidation or task.relations.get("superseded_by")):
         warnings.append(f"{task.id}: status is 'superseded' without invalidation metadata or superseded_by link")
+    if task.status == "invalidated" and not (task.invalidation or task.relations.get("invalidated_by")):
+        warnings.append(f"{task.id}: status is 'invalidated' without invalidation metadata or invalidated_by link")
 
     return {"errors": errors, "warnings": warnings}

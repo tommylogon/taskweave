@@ -104,6 +104,19 @@ def test_unreachable_embedder_probe_degrades_quickly():
     assert "unreachable" in note
 
 
+def test_nested_tasks_dir_resolves_enclosing_repo_root(tmp_path):
+    from taskweave.config import resolve_project
+
+    repo = tmp_path / "my_repo"
+    (repo / ".git").mkdir(parents=True)
+    nested_tasks = repo / "docs" / "virtualWorld" / "dev_tasks"
+    (nested_tasks / "todo").mkdir(parents=True)
+
+    ctx = resolve_project(nested_tasks)
+    assert ctx.tasks_dir == nested_tasks.resolve()
+    assert ctx.project_root == repo.resolve()
+
+
 def test_incremental_codesearch_upsert_on_create_and_move(tmp_path):
     from codesearch import config as cs_config, db as cs_db, indexer as cs_indexer
 
@@ -197,3 +210,47 @@ def test_optional_llm_helper_offline_and_mocked(tmp_path, monkeypatch):
     drafted = service.draft_summary("Messy notes about healthcheck endpoint", proj)
     assert drafted["used"] is True
     assert drafted["summary"]
+
+
+
+def test_similarity_active_duplicate_not_hidden_by_terminal_tasks_and_tag_norm(tmp_path):
+    """5 closed historical tasks must not hide an active duplicate during create_task, and query_tags normalize properly."""
+    proj = tmp_path / "sim_proj"
+    proj.mkdir()
+    service.init_project(proj, preset="core")
+
+    for i in range(5):
+        tid = service.create_task(
+            f"Optimize vector pack caching {i}",
+            proj,
+            tags=["search-engine"],
+            what="Optimize vector pack caching pipeline.",
+            acceptance=["Done"],
+            force=True,
+        )["id"]
+        service.move_task(tid, "done", proj)
+
+    open_id = service.create_task(
+        "Optimize vector pack caching",
+        proj,
+        tags=["search-engine"],
+        what="Optimize vector pack caching pipeline.",
+        acceptance=["Done"],
+        force=True,
+    )["id"]
+
+    blocked = service.create_task(
+        "Optimize vector pack caching",
+        proj,
+        tags=["Search Engine"],
+        what="Optimize vector pack caching pipeline.",
+        acceptance=["Done"],
+        check_similar=True,
+        use_semantic=False,
+    )
+    assert blocked["created"] is False
+    assert blocked["blocked_by_duplicate"] is True
+    assert any(m["id"] == open_id for m in blocked["similar"]["matches"])
+
+    active_only = service.find_similar_tasks("Optimize vector pack caching", proj, include_terminal=False, use_semantic=False)
+    assert all(m["status"] != "done" for m in active_only["matches"])

@@ -1,0 +1,84 @@
+{
+  "schema_version": 1,
+  "id": "bug-6",
+  "kind": "bug",
+  "number": 6,
+  "title": "Detect parent-children hierarchy cycles, clean up old parent on reparenting, and add strict cycle guard to link_tasks",
+  "status": "done",
+  "priority": "high",
+  "area": "graph",
+  "tags": [
+    "graph",
+    "hierarchy",
+    "cycles",
+    "validation"
+  ],
+  "created": "2026-11-24",
+  "updated": "2026-11-25",
+  "horizon": "now",
+  "effort": "",
+  "goal": "",
+  "relations": {
+    "blocks": [],
+    "blocked_by": [],
+    "depends_on": [],
+    "related": [],
+    "parent": null,
+    "children": [],
+    "supersedes": [],
+    "superseded_by": [],
+    "invalidates": [],
+    "invalidated_by": []
+  },
+  "sections": {
+    "what": "Detect parent/children hierarchy cycles in analyze_graph & validate_project, detach previous parent's children reference when reparenting in link_tasks, and add cycle warnings + strict=True pre-save cycle rejection.",
+    "why": "Parent/children cycles go completely undetected, reparenting a task leaves a broken asymmetric children entry on the old parent, and link_tasks lacked a strict cycle guard.",
+    "how": "Build hier_adj in analyze_graph and run _find_cycles; detach previous parent in service.link_tasks; add cycle warnings + optional strict=True cycle guard + JSON format guard in service.link_tasks.",
+    "verify": "C:\\ProgramData\\miniconda3\\python.exe -m pytest F:\\AI\\taskweave\\tests\\test_graph_invalidation.py -q",
+    "acceptance": [
+      {
+        "text": "analyze_graph detects hierarchy_cycles across parent/children edges and validate_project reports them as errors",
+        "done": true
+      },
+      {
+        "text": "service.link_tasks cleanly detaches a task from its previous parent's children list when reparenting to a new parent (and vice versa when adding to children)",
+        "done": true
+      },
+      {
+        "text": "service.link_tasks warns on newly introduced cycles, supports strict=True to reject cycle-creating links before saving, and guards against raw Markdown task mutation",
+        "done": true
+      },
+      {
+        "text": "Unit tests verify reparenting cleanup, hierarchy cycle detection, and strict=True cycle prevention",
+        "done": true
+      }
+    ],
+    "files": [
+      "src/taskweave/graph.py",
+      "src/taskweave/service.py",
+      "src/taskweave/cli.py",
+      "src/taskweave/mcp_server.py",
+      "tests/test_graph_invalidation.py"
+    ],
+    "custom": {}
+  },
+  "links": {
+    "wiki": [],
+    "docs": [],
+    "commits": [],
+    "urls": []
+  },
+  "evidence": [
+    "pytest F:\\AI\\taskweave\\tests: 26 passed"
+  ],
+  "invalidation": null,
+  "extra": {},
+  "history": [
+    {
+      "from": "todo",
+      "to": "done",
+      "at": "2026-11-25T10:26:16Z",
+      "reason": "Implemented and verified"
+    }
+  ]
+}
