@@ -1,0 +1,90 @@
+{
+  "schema_version": 1,
+  "id": "task-12",
+  "kind": "task",
+  "number": 12,
+  "title": "Add atomic start_task, log_task_progress, complete_task, and release_task lifecycle tools",
+  "status": "done",
+  "priority": "high",
+  "area": "",
+  "tags": [
+    "mcp",
+    "concurrency",
+    "lifecycle",
+    "sim"
+  ],
+  "created": "2026-11-30",
+  "updated": "2026-11-30",
+  "horizon": "now",
+  "effort": "M",
+  "goal": "",
+  "relations": {
+    "blocks": [],
+    "blocked_by": [],
+    "depends_on": [],
+    "related": [],
+    "parent": null,
+    "children": [],
+    "supersedes": [],
+    "superseded_by": [],
+    "invalidates": [],
+    "invalidated_by": []
+  },
+  "sections": {
+    "what": "Add 4 agent lifecycle tools to TaskWeave: start_task (atomic claim + move queued->inprogress + stamp claimed_by/provenance/predicted_outcome), log_task_progress (append mid-flight notes/blockers), complete_task (advance to review/done with SIM observed_outcome + evidence checks), and release_task (unclaim back to the ready queue with reason).",
+    "why": "Agents frequently start work without moving tasks to inprogress, fail to log mid-flight issues or results, and risk colliding when multiple parallel agents work on the same repo. Atomic claiming + lightweight lifecycle tools enforce clean handoffs and SIM-style history.",
+    "how": "Use an atomic lockfile (or exclusive file creation) in the tasks directory around queued->inprogress transitions in store.py; persist claim metadata (claimed_by, claimed_at) and progress_log[] on the task JSON; expose start_task, log_task_progress, complete_task, and release_task in mcp_server.py and cli.py.",
+    "verify": "Run pytest on tests/test_lifecycle_tools.py covering single claim, concurrent double-claim rejection, progress logging, release back to the ready queue, and strict completion validation.",
+    "acceptance": [
+      {
+        "text": "start_task atomically claims a queued task, moves it to inprogress, stamps claimed_by/claimed_at/provenance, and rejects concurrent claims with a next_tasks suggestion",
+        "done": true
+      },
+      {
+        "text": "log_task_progress appends timestamped mid-flight progress notes or blockers without rewriting unrelated fields",
+        "done": true
+      },
+      {
+        "text": "complete_task advances inprogress to review or done, enforces acceptance/evidence/observed_outcome, and clears the active claim",
+        "done": true
+      },
+      {
+        "text": "release_task returns a claimed task to the ready queue with a logged reason so another agent can pick it up",
+        "done": true
+      },
+      {
+        "text": "All 4 tools are exposed via CLI and MCP server with unit tests covering concurrent claim conflicts",
+        "done": true
+      }
+    ],
+    "files": [
+      "src/taskweave/store.py",
+      "src/taskweave/mcp_server.py",
+      "src/taskweave/cli.py",
+      "tests/test_lifecycle_tools.py"
+    ],
+    "custom": {
+      "observed_outcome": "Implemented atomic start_task, log_task_progress, complete_task, release_task in service.py and mcp_server.py; verified with 2 pytest tests including 6-thread concurrent claim race.",
+      "predicted_outcome": "Parallel agents can safely claim distinct tasks without collisions, maintain live progress notes mid-flight, and close tasks with full SIM provenance and observed outcomes.",
+      "provenance": "Proposed by Tommy & Piper on 2026-11-30 in Antigravity (Gemini 4 Neon) after adding global research-gate/memory-loop hooks and strict SIM TaskWeave schemas."
+    }
+  },
+  "links": {
+    "wiki": [],
+    "docs": [],
+    "commits": [],
+    "urls": []
+  },
+  "evidence": [
+    "pytest tests/test_lifecycle_tools.py: 2 passed in 0.93s"
+  ],
+  "invalidation": null,
+  "extra": {},
+  "history": [
+    {
+      "from": "todo",
+      "to": "done",
+      "at": "2026-11-30T21:26:35Z"
+    }
+  ]
+}

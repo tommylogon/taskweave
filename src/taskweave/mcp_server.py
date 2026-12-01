@@ -302,6 +302,98 @@ def move_task(task_id: str, status: str, project: str = "", reason: str = "") ->
 
 
 @mcp.tool()
+def start_task(
+    task_id: str,
+    project: str = "",
+    agent_id: str = "",
+    model: str = "",
+    predicted_outcome: str = "",
+    reason: str = "",
+) -> dict[str, Any]:
+    """Atomically claim a task and move it to inprogress so parallel agents never start the same task."""
+    try:
+        return service.start_task(
+            task_id,
+            project or None,
+            agent_id=agent_id,
+            model=model,
+            predicted_outcome=predicted_outcome,
+            reason=reason,
+        )
+    except Exception as exc:
+        return _err(exc)
+
+
+@mcp.tool()
+def log_task_progress(
+    task_id: str,
+    note: str,
+    project: str = "",
+    agent_id: str = "",
+    issue: str = "",
+    observed_outcome: str = "",
+) -> dict[str, Any]:
+    """Append a timestamped mid-flight progress note, issue/blocker, or partial observed outcome to a task."""
+    try:
+        return service.log_task_progress(
+            task_id,
+            note,
+            project or None,
+            agent_id=agent_id,
+            issue=issue,
+            observed_outcome=observed_outcome,
+        )
+    except Exception as exc:
+        return _err(exc)
+
+
+@mcp.tool()
+def complete_task(
+    task_id: str,
+    project: str = "",
+    status: str = "done",
+    observed_outcome: str = "",
+    evidence: list[str] | None = None,
+    check_all_acceptance: bool = False,
+    provenance: str = "",
+    reason: str = "",
+) -> dict[str, Any]:
+    """Advance an inprogress task to review or done, enforcing SIM observed_outcome/evidence/acceptance and clearing the claim."""
+    try:
+        return service.complete_task(
+            task_id,
+            project or None,
+            status=status,
+            observed_outcome=observed_outcome,
+            evidence=evidence,
+            check_all_acceptance=check_all_acceptance,
+            provenance=provenance,
+            reason=reason,
+        )
+    except Exception as exc:
+        return _err(exc)
+
+
+@mcp.tool()
+def release_task(
+    task_id: str,
+    project: str = "",
+    reason: str = "",
+    agent_id: str = "",
+) -> dict[str, Any]:
+    """Release a claimed inprogress task back to todo with a logged reason so another parallel agent can claim it."""
+    try:
+        return service.release_task(
+            task_id,
+            project or None,
+            reason=reason,
+            agent_id=agent_id,
+        )
+    except Exception as exc:
+        return _err(exc)
+
+
+@mcp.tool()
 def link_tasks(
     source_id: str,
     relation: str,

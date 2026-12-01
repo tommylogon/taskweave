@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 from collections import Counter
+from contextlib import contextmanager
+import os
 from pathlib import Path
+import time
 from typing import Any
 
 from .config import ProjectContext, resolve_project, write_project_config
@@ -611,6 +614,250 @@ def move_task(
         "path": str(written),
         "warnings": validation["warnings"],
     }
+
+
+@contextmanager
+def _claim_lock(tasks_dir: Path, timeout_seconds: float = 5.0, stale_seconds: float = 30.0):
+    """Cross-process atomic lockfile for safe parallel task claiming."""
+    lock_path = tasks_dir / ".taskweave.claim.lock"
+    tasks_dir.mkdir(parents=True, exist_ok=True)
+    deadline = time.monotonic() + max(0.2, float(timeout_seconds))
+    fd: int | None = None
+    while True:
+        try:
+            fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            os.write(fd, f"{os.getpid()} {now_utc_iso()}\n".encode("utf-8"))
+            os.close(fd)
+            fd = None
+            break
+        except FileExistsError:
+            try:
+                age = time.time() - lock_path.stat().st_mtime
+                if age > stale_seconds:
+                    lock_path.unlink(missing_ok=True)
+                    continue
+            except OSError:
+                pass
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f"Timed out waiting for task claim lock: {lock_path}")
+            time.sleep(0.02)
+    try:
+        yield
+    finally:
+        try:
+            lock_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def start_task(
+    task_id: str,
+    project: str | Path | None = None,
+    *,
+    agent_id: str = "",
+    model: str = "",
+    predicted_outcome: str = "",
+    reason: str = "",
+) -> dict[str, Any]:
+    """Atomically claim a task and move it to inprogress so parallel agents never collide."""
+    ctx = resolve_project(project)
+    claimer = (agent_id or "").strip() or f"pid-{os.getpid()}"
+    with _claim_lock(ctx.tasks_dir):
+        scan = load_tasks(ctx)
+        task = _require_task(scan, task_id)
+        existing_claimer = str((task.extra or {}).get("claimed_by") or "").strip()
+        if task.status == "inprogress" and existing_claimer and existing_claimer != claimer:
+            suggestions = next_tasks(project=project, limit=3).get("next", [])
+            return {
+                "started": False,
+                "conflict": True,
+                "id": task.id,
+                "claimed_by": existing_claimer,
+                "claimed_at": (task.extra or {}).get("claimed_at", ""),
+                "error": f"Task '{task.id}' is already claimed by '{existing_claimer}'.",
+                "suggested_next": [
+                    {"id": s["id"], "title": s["title"], "priority": s["priority"]}
+                    for s in suggestions
+                    if s.get("id") != task.id
+                ],
+            }
+        if task.status == "inprogress" and not existing_claimer:
+            suggestions = next_tasks(project=project, limit=3).get("next", [])
+            return {
+                "started": False,
+                "conflict": True,
+                "id": task.id,
+                "claimed_by": "unknown",
+                "error": f"Task '{task.id}' is already inprogress.",
+                "suggested_next": [
+                    {"id": s["id"], "title": s["title"], "priority": s["priority"]}
+                    for s in suggestions
+                    if s.get("id") != task.id
+                ],
+            }
+
+        old_status = task.status
+        task.status = "inprogress"
+        task.updated = today_iso()
+        now_iso = now_utc_iso()
+        task.extra["claimed_by"] = claimer
+        task.extra["claimed_at"] = now_iso
+        if model.strip():
+            task.extra["claimed_model"] = model.strip()
+        if predicted_outcome.strip():
+            task.sections.setdefault("custom", {})["predicted_outcome"] = predicted_outcome.strip()
+        if model.strip() or agent_id.strip():
+            prov = f"Claimed by {claimer}" + (f" ({model.strip()})" if model.strip() else "") + f" at {now_iso}"
+            if not (task.sections.setdefault("custom", {}).get("provenance") or "").strip():
+                task.sections.setdefault("custom", {})["provenance"] = prov
+
+        entry: dict[str, Any] = {"from": old_status, "to": "inprogress", "at": now_iso, "by": claimer}
+        if reason.strip():
+            entry["reason"] = reason.strip()
+        task.history.append(entry)
+
+        written = save_task(ctx, task, relocate=True)
+        return {
+            "started": True,
+            "conflict": False,
+            "id": task.id,
+            "from_status": old_status,
+            "to_status": "inprogress",
+            "claimed_by": claimer,
+            "claimed_at": now_iso,
+            "path": str(written),
+        }
+
+
+def log_task_progress(
+    task_id: str,
+    note: str,
+    project: str | Path | None = None,
+    *,
+    agent_id: str = "",
+    issue: str = "",
+    observed_outcome: str = "",
+) -> dict[str, Any]:
+    """Append a timestamped mid-flight progress note or blocker to a task card."""
+    ctx = resolve_project(project)
+    scan = load_tasks(ctx)
+    task = _require_task(scan, task_id)
+    now_iso = now_utc_iso()
+    log = list(task.extra.get("progress_log") or [])
+    item: dict[str, Any] = {"at": now_iso, "note": note.strip()}
+    if agent_id.strip():
+        item["by"] = agent_id.strip()
+    if issue.strip():
+        item["issue"] = issue.strip()
+    log.append(item)
+    task.extra["progress_log"] = log
+    if observed_outcome.strip():
+        task.sections.setdefault("custom", {})["observed_outcome"] = observed_outcome.strip()
+    task.updated = today_iso()
+    written = save_task(ctx, task, relocate=False)
+    return {
+        "logged": True,
+        "id": task.id,
+        "entries": len(log),
+        "path": str(written),
+    }
+
+
+def complete_task(
+    task_id: str,
+    project: str | Path | None = None,
+    *,
+    status: str = "done",
+    observed_outcome: str = "",
+    evidence: list[str] | None = None,
+    check_all_acceptance: bool = False,
+    provenance: str = "",
+    reason: str = "",
+) -> dict[str, Any]:
+    """Advance an inprogress task to review or done, enforcing SIM fields and clearing the claim."""
+    ctx = resolve_project(project)
+    target_status = normalize_status(status)
+    if target_status not in ("review", "done"):
+        return {"completed": False, "errors": [f"complete_task target status must be 'review' or 'done', got '{status}'"]}
+
+    with _claim_lock(ctx.tasks_dir):
+        scan = load_tasks(ctx)
+        task = _require_task(scan, task_id)
+        old_status = task.status
+        if observed_outcome.strip():
+            task.sections.setdefault("custom", {})["observed_outcome"] = observed_outcome.strip()
+        if provenance.strip():
+            task.sections.setdefault("custom", {})["provenance"] = provenance.strip()
+        if evidence:
+            existing_ev = list(task.evidence or [])
+            for ev in evidence:
+                s = str(ev).strip()
+                if s and s not in existing_ev:
+                    existing_ev.append(s)
+            task.evidence = existing_ev
+        if check_all_acceptance:
+            for item in task.sections.get("acceptance") or []:
+                if isinstance(item, dict):
+                    item["done"] = True
+
+        task.status = target_status
+        task.updated = today_iso()
+        validation = validate_task(task, ctx, strict=(target_status == "done"), allow_stubs=False)
+        if validation["errors"]:
+            return {"completed": False, "errors": validation["errors"], "warnings": validation["warnings"]}
+
+        task.extra.pop("claimed_by", None)
+        task.extra.pop("claimed_at", None)
+        now_iso = now_utc_iso()
+        entry: dict[str, Any] = {"from": old_status, "to": target_status, "at": now_iso}
+        if reason.strip():
+            entry["reason"] = reason.strip()
+        task.history.append(entry)
+
+        written = save_task(ctx, task, relocate=True)
+        return {
+            "completed": True,
+            "id": task.id,
+            "from_status": old_status,
+            "to_status": target_status,
+            "path": str(written),
+            "warnings": validation["warnings"],
+        }
+
+
+def release_task(
+    task_id: str,
+    project: str | Path | None = None,
+    *,
+    reason: str = "",
+    agent_id: str = "",
+) -> dict[str, Any]:
+    """Release a claimed task back to todo with a logged reason so another agent can claim it."""
+    ctx = resolve_project(project)
+    with _claim_lock(ctx.tasks_dir):
+        scan = load_tasks(ctx)
+        task = _require_task(scan, task_id)
+        old_status = task.status
+        now_iso = now_utc_iso()
+        task.extra.pop("claimed_by", None)
+        task.extra.pop("claimed_at", None)
+        log = list(task.extra.get("progress_log") or [])
+        log.append({"at": now_iso, "by": agent_id.strip() or "agent", "note": f"Released: {reason.strip() or 'unclaimed'}"})
+        task.extra["progress_log"] = log
+        task.status = "todo"
+        task.updated = today_iso()
+        entry: dict[str, Any] = {"from": old_status, "to": "todo", "at": now_iso}
+        if reason.strip():
+            entry["reason"] = reason.strip()
+        task.history.append(entry)
+        written = save_task(ctx, task, relocate=True)
+        return {
+            "released": True,
+            "id": task.id,
+            "from_status": old_status,
+            "to_status": "todo",
+            "path": str(written),
+        }
 
 
 def link_tasks(
