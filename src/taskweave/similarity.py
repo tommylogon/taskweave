@@ -49,10 +49,23 @@ def _build_focused_codesearch_query(
 
 TOKEN_RE = re.compile(r"[A-Za-z0-9]{2,}")
 STOPWORDS = {
-    "the", "and", "for", "with", "that", "this", "from", "into", "when", "where",
-    "have", "has", "will", "should", "must", "can", "are", "was", "were", "not",
-    "all", "use", "using", "add", "fix", "task", "bug", "update", "make", "need",
+    "a", "about", "above", "after", "again", "against", "all", "am", "an", "and",
+    "any", "are", "as", "at", "be", "because", "been", "before", "being", "below",
+    "between", "both", "but", "by", "can", "could", "did", "do", "does", "doing",
+    "down", "during", "each", "few", "for", "from", "further", "had", "has", "have",
+    "having", "he", "her", "here", "hers", "herself", "him", "himself", "his", "how",
+    "if", "in", "into", "is", "it", "its", "itself", "just", "me", "more", "most",
+    "must", "my", "myself", "no", "nor", "not", "now", "of", "off", "on", "once",
+    "only", "or", "other", "our", "ours", "ourselves", "out", "over", "own", "same",
+    "she", "should", "so", "some", "such", "than", "that", "the", "their", "theirs",
+    "them", "themselves", "then", "there", "these", "they", "this", "those", "through",
+    "to", "too", "under", "until", "up", "very", "was", "we", "were", "what", "when",
+    "where", "which", "while", "who", "whom", "why", "will", "with", "without", "would",
+    "you", "your", "yours", "yourself", "yourselves",
+    "use", "using", "add", "fix", "task", "bug", "update", "make", "need",
 }
+
+TERMINAL_STATUS_MULTIPLIER = 0.80
 
 
 def tokenize(text: str) -> set[str]:
@@ -62,12 +75,18 @@ def tokenize(text: str) -> set[str]:
     return {w for w in words if w not in STOPWORDS and len(w) > 1}
 
 
-def _file_stems(files: list[str]) -> set[str]:
+def _normalized_files(files: list[str]) -> set[str]:
     out: set[str] = set()
     for path_str in files or []:
-        normalized = path_str.replace("\\", "/").strip().lower()
-        if not normalized:
-            continue
+        normalized = path_str.replace("\\", "/").strip().lstrip("./").lower()
+        if normalized:
+            out.add(normalized)
+    return out
+
+
+def _file_stems(files: list[str]) -> set[str]:
+    out: set[str] = set()
+    for normalized in _normalized_files(files):
         out.add(normalized)
         out.add(Path(normalized).name)
     return out
@@ -194,18 +213,24 @@ def _query_codesearch(
         if kw_terms:
             search_kwargs["should_terms"] = kw_terms
 
-        task_hits = (
-            searcher.search(effective_query, path_prefix=tasks_rel, **search_kwargs)
-            if tasks_rel
-            else []
-        )
-        not_paths = [p for p in (tasks_rel, "data/") if p]
-        code_hits = searcher.search(
-            effective_query,
-            not_path=not_paths,
-            kinds=("function", "method", "class", "block", "file"),
-            **search_kwargs,
-        )
+        prev_q_timeout = getattr(cs_config, "EMBED_QUERY_TIMEOUT", 10.0)
+        q_timeout = float(cs_cfg.get("query_timeout_seconds", 2.5))
+        cs_config.EMBED_QUERY_TIMEOUT = min(float(prev_q_timeout), max(0.5, q_timeout))
+        try:
+            task_hits = (
+                searcher.search(effective_query, path_prefix=tasks_rel, **search_kwargs)
+                if tasks_rel
+                else []
+            )
+            not_paths = [p for p in (tasks_rel, "data/") if p]
+            code_hits = searcher.search(
+                effective_query,
+                not_path=not_paths,
+                kinds=("function", "method", "class", "block", "file"),
+                **search_kwargs,
+            )
+        finally:
+            cs_config.EMBED_QUERY_TIMEOUT = prev_q_timeout
         vec_err = searcher.last_vector_error
         if not semantic_ok:
             mode = "keyword"
@@ -353,6 +378,7 @@ def find_similar(
     q_title_toks = tokenize(query_title)
     q_body_toks = q_title_toks | tokenize(query_body)
     q_tags = set(normalize_tags(query_tags or [], mode=norm_mode, aliases=tag_aliases))
+    q_exact_files = _normalized_files(query_files or [])
     q_files = _file_stems(query_files or [])
     q_area = (query_area or "").strip().lower()
 
@@ -394,19 +420,24 @@ def find_similar(
         c_title_toks = tokenize(cand.title)
         c_body_toks = c_title_toks | tokenize(cand.searchable_text())
         c_tags = set(cand.tags)
+        c_exact_files = _normalized_files(cand.sections.get("files") or [])
         c_files = _file_stems(cand.sections.get("files") or [])
 
         title_sim = _weighted_jaccard(q_title_toks, c_title_toks, idf)
         body_sim = _weighted_jaccard(q_body_toks, c_body_toks, idf)
         tag_sim = (len(q_tags & c_tags) / len(q_tags | c_tags)) if (q_tags and c_tags) else 0.0
         file_sim = (len(q_files & c_files) / len(q_files | c_files)) if (q_files and c_files) else 0.0
+        shared_exact_files = q_exact_files & c_exact_files
+        file_bonus = min(0.38, 0.24 * file_sim + 0.08 * min(len(shared_exact_files), 3))
         area_bonus = 0.08 if (q_area and cand.area == q_area) else 0.0
         cs_bonus = cs_task_boost.get(cand.id, 0.0)
 
         score = min(
             1.0,
-            0.46 * title_sim + 0.30 * body_sim + 0.14 * tag_sim + 0.10 * file_sim + area_bonus + cs_bonus,
+            0.44 * title_sim + 0.28 * body_sim + 0.14 * tag_sim + file_bonus + area_bonus + cs_bonus,
         )
+        if cand.status in terminal:
+            score *= TERMINAL_STATUS_MULTIPLIER
         if score < 0.08 and cs_bonus == 0.0:
             continue
 
@@ -416,7 +447,9 @@ def find_similar(
             reasons.append("terms: " + ", ".join(shared_terms))
         if q_tags & c_tags:
             reasons.append("tags: " + ", ".join(sorted(q_tags & c_tags)))
-        if q_files & c_files:
+        if shared_exact_files:
+            reasons.append("files: " + ", ".join(sorted(shared_exact_files)[:4]))
+        elif q_files & c_files:
             reasons.append("files: " + ", ".join(sorted(q_files & c_files)[:4]))
         if cs_bonus > 0:
             reasons.append("codesearch_match")

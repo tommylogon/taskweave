@@ -1,0 +1,93 @@
+{
+  "schema_version": 1,
+  "id": "bug-8",
+  "kind": "bug",
+  "number": 8,
+  "title": "Fix find_similar_tasks stopword pollution, low file-overlap weight, and done-card ranking bias",
+  "status": "review",
+  "priority": "high",
+  "area": "similarity",
+  "tags": [
+    "similarity",
+    "dedupe",
+    "stopwords",
+    "ranking"
+  ],
+  "created": "2026-11-30",
+  "updated": "2026-11-30",
+  "horizon": "now",
+  "effort": "M",
+  "goal": "",
+  "relations": {
+    "blocks": [],
+    "blocked_by": [],
+    "depends_on": [],
+    "related": [],
+    "parent": null,
+    "children": [],
+    "supersedes": [],
+    "superseded_by": [],
+    "invalidates": [],
+    "invalidated_by": []
+  },
+  "sections": {
+    "what": "Fix and improve taskweave's find_similar_tasks / create_task duplicate detection so stopwords do not pollute lexical overlap, shared target files strongly boost similarity, and active (inprogress/queued/review) tasks outrank unrelated terminal (done) tasks.",
+    "why": "When viwo task-1023 (Retire legacy tools/tasks.py) was filed, taskweave returned has_potential_duplicate=false and ranked active inprogress task-946 (sharing tools/tasks.py and tools/tasks_mcp.py) at #3 with score 0.1355 (weak_overlap), behind two unrelated done tasks (task-895 at 0.1409 and task-463 at 0.1381) that matched on stopwords (as, in, is, no, of). This defeats duplicate/related detection during task creation.",
+    "how": "1. Inspect taskweave's similarity scoring module (tokenization, term overlap, file overlap, tag overlap, status handling, and codesearch semantic blending). 2. Add a standard English stopword filter to lexical tokenization so common glue words never inflate scores or clutter explain reasons. 3. Increase the weight of normalized repo-relative file path overlap (sections.files) and basename/path matches so tasks targeting the same source files reliably cross related_threshold (0.22) or dedupe_threshold (0.35). 4. Apply a modest multiplier/penalty differentiating active statuses (inprogress, review, queued) from terminal statuses (done, cancelled, superseded, invalidated). 5. Add unit tests reproducing the task-1023 vs task-946 / task-895 / task-463 scenario.",
+    "verify": "Run pytest on taskweave's similarity test suite, then run find_similar_tasks(project='viwo', query_or_id='task-1023', explain=True) and confirm task-946 ranks #1 above related_threshold with no stopwords in reasons.",
+    "acceptance": [
+      {
+        "text": "Lexical tokenization in find_similar_tasks strips common English stopwords (e.g. as, in, is, no, of, any, but, the, to, for, and, or) before computing term overlap and building explanation reasons.",
+        "done": true
+      },
+      {
+        "text": "Shared files in sections.files receive a strong enough weight that two tasks sharing 2+ target files (such as viwo task-1023 and task-946 sharing tools/tasks.py and tools/tasks_mcp.py) score above related_threshold (0.22) and outrank unrelated done tasks with zero shared files.",
+        "done": true
+      },
+      {
+        "text": "Open/active tasks (queued, inprogress, review) receive a status boost or terminal tasks (done, cancelled, superseded, invalidated) are downweighted so active overlapping work ranks above historical done cards.",
+        "done": true
+      },
+      {
+        "text": "Unit tests cover stopword filtering, shared-file boosting, and active-vs-terminal ranking in taskweave's similarity engine.",
+        "done": true
+      }
+    ],
+    "files": [
+      "taskweave/similarity.py",
+      "tests/test_similarity.py"
+    ],
+    "custom": {
+      "observed_outcome": "Fixed stopword pollution, low file-overlap weight, and done-card ranking bias in taskweave/similarity.py; all 31 pytest tests pass including 3 new regression tests.",
+      "predicted_outcome": "Duplicate and related-task detection reliably surfaces active overlapping tasks sharing target files instead of burying them behind unrelated done cards that share stopwords.",
+      "provenance": "Discovered live when investigating why task-1023 (retire legacy tools/tasks.py) did not trigger a duplicate/related warning against inprogress task-946 (Standalone JSON task manager and MCP server promotion)."
+    }
+  },
+  "links": {
+    "wiki": [],
+    "docs": [],
+    "commits": [],
+    "urls": []
+  },
+  "evidence": [
+    "Edited F:/AI/taskweave/src/taskweave/similarity.py: expanded STOPWORDS with common English stopwords, added _normalized_files() and stronger file_bonus (min(0.38, 0.24*file_sim + 0.08*min(len(shared_exact_files), 3))), and applied TERMINAL_STATUS_MULTIPLIER (0.80) to terminal statuses.",
+    "Added 3 unit tests in F:/AI/taskweave/tests/test_similarity_codesearch.py covering stopword filtering, shared-file boosting (task-1023 vs task-946/done cards), and active-vs-terminal status ranking.",
+    "Ran pytest -q in F:/AI/taskweave: 31 passed, 1 warning in 15.67s."
+  ],
+  "invalidation": null,
+  "extra": {},
+  "history": [
+    {
+      "from": "todo",
+      "to": "inprogress",
+      "at": "2026-11-30T22:19:20Z",
+      "by": "subagent-bug-8",
+      "reason": "Fixing bug-8 similarity scoring issues"
+    },
+    {
+      "from": "inprogress",
+      "to": "review",
+      "at": "2026-11-30T22:27:30Z"
+    }
+  ]
+}

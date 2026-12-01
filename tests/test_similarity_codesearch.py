@@ -254,3 +254,124 @@ def test_similarity_active_duplicate_not_hidden_by_terminal_tasks_and_tag_norm(t
 
     active_only = service.find_similar_tasks("Optimize vector pack caching", proj, include_terminal=False, use_semantic=False)
     assert all(m["status"] != "done" for m in active_only["matches"])
+
+
+def test_tokenize_strips_common_stopwords():
+    from taskweave.similarity import tokenize
+
+    tokens = tokenize(
+        "As it is in no way of any use to or for a user, but by the way on at be do if so up we"
+    )
+    for stop in ("as", "it", "is", "in", "no", "of", "any", "to", "or", "for", "but", "by", "the", "on", "at", "be", "do", "if", "so", "up", "we"):
+        assert stop not in tokens
+    assert "user" in tokens
+    assert "way" in tokens
+
+
+def test_shared_files_boost_and_stopword_filtering_outrank_done_cards(tmp_path):
+    """Reproduce task-1023 vs active task-946 (shared files) and unrelated done tasks (stopword noise)."""
+    proj = tmp_path / "file_boost_proj"
+    proj.mkdir()
+    service.init_project(proj, preset="core")
+
+    # Active inprogress task sharing tools/tasks.py and tools/tasks_mcp.py (analogous to task-946)
+    active_shared = service.create_task(
+        "Standalone JSON task manager and MCP server promotion",
+        proj,
+        area="tooling",
+        tags=["tooling", "mcp"],
+        what="Promote standalone JSON task manager and migrate legacy CLI/MCP adapters.",
+        files=["tools/tasks.py", "tools/tasks_mcp.py", "docs/readme.md", "src/service.py"],
+        acceptance=["Standalone server promoted"],
+        check_similar=False,
+    )["id"]
+    service.move_task(active_shared, "inprogress", proj)
+
+    # Two unrelated done tasks with zero shared files and lots of stopword overlap
+    for idx, title in enumerate([
+        "Audit world state as it is in no danger of any regression",
+        "Check if there is no mismatch of values in any scene",
+    ], start=1):
+        done_id = service.create_task(
+            title,
+            proj,
+            area="world",
+            tags=["world"],
+            what="Verify as it is in no way broken by any of these checks or rules.",
+            files=[f"engine/unrelated_{idx}.py"],
+            acceptance=["Checked"],
+            check_similar=False,
+            force=True,
+        )["id"]
+        service.move_task(done_id, "done", proj)
+
+    # Query task analogous to task-1023
+    query_task = service.create_task(
+        "Retire legacy tools/tasks.py as it is no longer needed",
+        proj,
+        area="tooling",
+        tags=["cleanup"],
+        what="Remove legacy task CLI wrapper in favor of standalone MCP server; no active callers of tools/tasks.py remain.",
+        files=["tools/tasks.py", "tools/tasks_mcp.py", "scripts/cleanup.py"],
+        acceptance=["Legacy wrapper retired"],
+        check_similar=False,
+        force=True,
+    )["id"]
+
+    res = service.find_similar_tasks(query_task, proj, include_code=False, use_semantic=False)
+    assert res["matches"], "Expected at least one match"
+    top = res["matches"][0]
+    assert top["id"] == active_shared
+    assert top["score"] >= 0.22
+    assert top["suggestion"] in {"likely_related", "potential_duplicate"}
+    assert any(r.startswith("files:") and "tools/tasks.py" in r for r in top["reasons"])
+
+    forbidden_stopwords = {"as", "in", "is", "no", "of", "any", "but", "the", "to", "for", "and", "or"}
+    for match in res["matches"]:
+        for reason in match["reasons"]:
+            if reason.startswith("terms: "):
+                terms = {t.strip() for t in reason.removeprefix("terms: ").split(",")}
+                assert not (terms & forbidden_stopwords), f"Stopwords leaked into reasons: {terms & forbidden_stopwords}"
+
+
+def test_active_tasks_outrank_terminal_tasks_with_comparable_overlap(tmp_path):
+    """Active statuses (inprogress/review/todo) must rank above terminal done cards with identical text."""
+    proj = tmp_path / "status_bias_proj"
+    proj.mkdir()
+    service.init_project(proj, preset="core")
+
+    done_id = service.create_task(
+        "Refactor websocket reconnect backoff timer",
+        proj,
+        area="network",
+        tags=["network"],
+        what="Adjust websocket reconnect exponential backoff.",
+        acceptance=["Backoff capped"],
+        check_similar=False,
+        force=True,
+    )["id"]
+    service.move_task(done_id, "done", proj)
+
+    active_id = service.create_task(
+        "Refactor websocket reconnect backoff timer",
+        proj,
+        area="network",
+        tags=["network"],
+        what="Adjust websocket reconnect exponential backoff.",
+        acceptance=["Backoff capped"],
+        check_similar=False,
+        force=True,
+    )["id"]
+    service.move_task(active_id, "inprogress", proj)
+
+    res = service.find_similar_tasks(
+        "Refactor websocket reconnect backoff timer",
+        proj,
+        include_code=False,
+        use_semantic=False,
+    )
+    ids = [m["id"] for m in res["matches"]]
+    assert ids.index(active_id) < ids.index(done_id)
+    active_score = next(m["score"] for m in res["matches"] if m["id"] == active_id)
+    done_score = next(m["score"] for m in res["matches"] if m["id"] == done_id)
+    assert active_score > done_score
